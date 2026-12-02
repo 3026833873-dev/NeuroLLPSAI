@@ -50,6 +50,35 @@
     if (element) element.value = value;
   }
 
+  $(function () {
+    const toggle = document.querySelector(".navbar-toggle");
+    const menu = document.querySelector(".navbar-collapse");
+    if (toggle && menu) {
+      toggle.setAttribute("aria-label", "页面导航");
+      toggle.setAttribute("aria-controls", menu.id);
+      toggle.setAttribute("aria-expanded", "false");
+      $("#tabs a").on("click", () => {
+        if (toggle.getAttribute("aria-expanded") !== "true") return;
+        const close = () => $(menu).collapse("hide");
+        if (menu.classList.contains("collapsing")) {
+          $(menu).one("shown.bs.collapse", close);
+        } else {
+          close();
+        }
+      });
+    }
+    $("#tabs a").on("shown.bs.tab", () => window.scrollTo(0, 0));
+
+    const results = document.getElementById("assessment_results");
+    const jump = document.getElementById("mobile_result_jump");
+    if (results && jump && "IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(([entry]) => {
+        jump.classList.toggle("result-in-view", entry.isIntersecting);
+      }, { rootMargin: "0px 0px -35% 0px" });
+      observer.observe(results);
+    }
+  });
+
   $(document).on("shiny:connected", () => {
     Shiny.addCustomMessageHandler("neuro-case-controls", message => {
       if (message.revision < lastReplacement) return;

@@ -1,5 +1,5 @@
 # ============================================================
-# NeuroLLPSAI V4.6.1 多模态AI竞赛原型
+# NeuroLLPSAI · 神经母细胞瘤预后研究应用
 # 场景：临床科研 / 转化研究 / 分子检测结果辅助解释
 # 工作流：多模态输入 -> 数据质控 -> Fusion RSF -> 患者级XAI -> 可靠性 -> 报告
 # 仅用于科研与竞赛展示，不用于临床诊疗决策
@@ -39,7 +39,7 @@ xai_ref <- readRDS(asset_files[["xai_reference"]])
 final_cox_asset <- readRDS(asset_files[["final_cox"]])
 reliability_rules <- readRDS(asset_files[["reliability_rules"]])
 model_registry <- readRDS(asset_files[["model_registry"]])
-app_version <- "V4.6.1"
+app_version <- "V4.6.2"
 model_version <- paste("Fusion RSF", model_registry$version_date)
 
 genes <- as.character(xai_ref$genes)
@@ -118,12 +118,13 @@ external_perf <- data.frame(
 
 internal_reliability <- reliability_rules$validation_summary
 
-# 外部评估证据仅用于展示。配对区间和一年事件数来自复赛审计复算。
+# 外部队列的 222 例完整病例按病例配对抽样 1,000 次，随机种子为 20261202。
 external_fusion <- external_perf[external_perf$Model == "Fusion RSF", ]
 external_clinical <- external_perf[external_perf$Model == "Clinical Cox", ]
 external_uncertainty <- list(
-  cindex_low = 0.766,
-  cindex_high = 0.869,
+  cindex_low = 0.766937804377408,
+  cindex_high = 0.868089969940817,
+  paired_difference = 0.0213489257546913,
   paired_low = -0.0236664075776606,
   paired_high = 0.0701690245322448,
   n = 222L,
@@ -165,8 +166,14 @@ crossplatform_evidence <- list(
 
 external_cindex_ci <- sprintf("%.3f–%.3f", external_uncertainty$cindex_low, external_uncertainty$cindex_high)
 external_calibration_note <- sprintf(
-  "外部队列 1 年内记录 %d 个死亡事件。模型对绝对风险有高估倾向，尤其是 1 年时点。请结合分位和可靠性提示解读。",
+  "外部队列 1 年内有 %d 个死亡事件。模型在该队列倾向高估死亡风险，1 年估计尤其需要谨慎解读。",
   external_uncertainty$events_1y
+)
+
+research_scope <- "仅供科研使用，不用于临床诊疗决策。"
+xai_method_note <- paste0(
+  "逐项用 80 个训练参考样本的取值替换当前值，固定其余输入。",
+  "表中差值为当前风险百分位减去替换后平均评分对应的百分位，单位为百分点。"
 )
 
 reliability_percent <- function(n, total) sprintf("%.2f%%", 100 * n / total)
@@ -175,9 +182,9 @@ reliability_comparison <- function(label, description, internal, external) {
   i <- internal_reliability$internal_validation_n
   e <- external_reliability_summary$validation_n
   reliability_card(
-    label, "green",
-    paste(reliability_percent(internal, i), "→", reliability_percent(external, e)),
-    sprintf("%s：内部%d/%d，外部%d/%d。", description, internal, i, external, e)
+    label, "neutral",
+    paste(reliability_percent(internal, i), "/", reliability_percent(external, e)),
+    sprintf("%s。内部 %d/%d，外部 %d/%d。", description, internal, i, external, e)
   )
 }
 
@@ -467,44 +474,46 @@ calc_prediction <- function(values, clinical) {
 }
 
 overall_text <- function(x) {
-  agreement_note <- if (x$agreement_n == 3) {
-    "Fusion RSF、Clinical Cox与Final multivariable Cox三者风险方向一致。"
+  directions <- c("Fusion RSF" = x$fusion_high, "临床 Cox" = x$clinical_high, "七基因 Cox" = x$finalcox_high)
+  if (x$agreement_n == 3L) {
+    brief <- "三个模型给出的风险分组一致。"
   } else {
-    "三个模型中有2/3风险方向一致，提示需要结合可靠性信息谨慎解释。"
+    majority_high <- sum(directions) >= 2L
+    outlier <- names(directions)[directions != majority_high]
+    brief <- sprintf("%s 判为%s，其余两个模型判为%s。", outlier,
+                     if (majority_high) "低风险" else "高风险", if (majority_high) "高风险" else "低风险")
   }
-
-  if (isTRUE(x$fusion_high)) {
-    list(
-      level = "较高风险方向",
-      brief = paste0("核心Fusion RSF提示较高风险方向。", agreement_note),
-      class = "high"
-    )
-  } else {
-    list(
-      level = "较低风险方向",
-      brief = paste0("核心Fusion RSF提示较低风险方向。", agreement_note),
-      class = "low"
-    )
-  }
+  list(level = if (x$fusion_high) "较高风险" else "较低风险", brief = brief)
 }
 
-status_badge <- function(ok, good, bad, warn = FALSE) {
-  if (warn) {
+comparison_cards <- function(x) {
+  model_card <- function(name, label, score, pct, high) {
+    div(
+      class = "model-card",
+      div(class = "model-name", name),
+      div(class = "model-judgement", if (high) "高风险" else "低风险"),
+      div(class = "small-note", sprintf("%s %.3f · 训练百分位 %.2f", label, score, pct)),
+      risk_gauge(pct)
+    )
+  }
+  div(
+    class = "model-grid three",
+    model_card("Fusion RSF", "风险评分", x$fusion_score, x$fusion_pct, x$fusion_high),
+    model_card("Clinical Cox · 临床", "线性预测值", x$clinical_score, x$clinical_pct, x$clinical_high),
+    model_card("Final multivariable Cox · 七基因", "风险评分", x$finalcox_score, x$finalcox_pct, x$finalcox_high)
+  )
+}
+
+status_badge <- function(ok, good, bad, warn = FALSE, pending = FALSE) {
+  if (!ok && pending) {
+    div(class = "qc-badge qc-pending", "○", div(class = "qc-text", bad))
+  } else if (warn) {
     div(class = "qc-badge qc-warn", "!", div(class = "qc-text", bad))
   } else if (ok) {
     div(class = "qc-badge qc-ok", "✓", div(class = "qc-text", good))
   } else {
     div(class = "qc-badge qc-bad", "×", div(class = "qc-text", bad))
   }
-}
-
-metric_card <- function(number, label, note = NULL) {
-  div(
-    class = "metric-card",
-    div(class = "metric-number", number),
-    div(class = "metric-label", label),
-    if (!is.null(note)) div(class = "metric-note", note)
-  )
 }
 
 risk_gauge <- function(percentile) {
@@ -567,8 +576,7 @@ xai_table_ui <- function(xai_df, n = 10) {
       tags$tr(
         tags$td(show$Display[i]),
         tags$td(show$Patient_value[i]),
-        tags$td(sprintf("%+.2f", show$Delta_percentile_points[i])),
-        tags$td(show$Direction[i])
+        tags$td(sprintf("%+.2f", show$Delta_percentile_points[i]))
       )
     }
   )
@@ -577,10 +585,9 @@ xai_table_ui <- function(xai_df, n = 10) {
     class = "data-table xai-table",
     tags$thead(
       tags$tr(
-        tags$th("特征"),
-        tags$th("当前值"),
-        tags$th("风险百分位变化"),
-        tags$th("模型局部方向")
+        tags$th(scope = "col", "特征"),
+        tags$th(scope = "col", "当前值"),
+        tags$th(scope = "col", "百分位差（百分点）")
       )
     ),
     tags$tbody(rows)
@@ -619,26 +626,20 @@ html,
 body{
   width:100%;
   max-width:100%;
-  overflow-x:hidden;
 }
 body{
   background:#f4f7fb;
   color:#172033;
   font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',Arial,sans-serif;
 }
-.row,
 [class*='col-'],
 .card,
-.metric-card,
-.flow-card,
 .upload-zone,
 .report-shell{
   min-width:0;
   max-width:100%;
 }
 .card,
-.metric-card,
-.flow-card,
 .upload-zone,
 .report-shell{
   overflow-wrap:anywhere;
@@ -655,8 +656,10 @@ body{
 }
 .navbar-default .navbar-brand{
   cursor:pointer;
+  padding:0;
   transition:background .15s ease,color .15s ease;
 }
+.navbar-brand > a{display:block;padding:15px;color:#fff !important;text-decoration:none;}
 .navbar-default .navbar-brand:hover,
 .navbar-default .navbar-brand:focus{
   background:#0c2742 !important;
@@ -673,6 +676,18 @@ body{
   padding-left:20px;
   padding-right:20px;
 }
+.tab-content > .tab-pane > .container-fluid{
+  padding-left:0;
+  padding-right:0;
+}
+.navbar-default .navbar-toggle{border-color:#7296ae;}
+.navbar-default .navbar-toggle .icon-bar{background:#fff;}
+.navbar-default .navbar-toggle:hover,.navbar-default .navbar-toggle:focus{background:#21557a;}
+a:focus-visible,button:focus-visible,summary:focus-visible{
+  outline:3px solid #227398;
+  outline-offset:3px;
+}
+.hero a:focus-visible{outline-color:#fff;}
 .form-control,
 .progress,
 .shiny-input-container,
@@ -680,68 +695,64 @@ body{
   max-width:100%;
 }
 .hero{
-  margin:20px 0 18px 0;
-  padding:42px 40px;
-  border-radius:22px;
-  color:white;
-  background:linear-gradient(135deg,#102f4f 0%,#1f6b98 100%);
-  box-shadow:0 12px 30px rgba(16,47,79,.18);
-}
-.hero-kicker{
-  font-size:13px;
-  letter-spacing:1.6px;
-  opacity:.80;
-  margin-bottom:9px;
+  display:grid;
+  grid-template-columns:minmax(0,1.55fr) minmax(260px,1fr);
+  align-items:center;
+  gap:clamp(32px,6vw,88px);
+  margin:0 0 24px;
+  padding:clamp(28px,4.5vw,68px);
+  border-radius:20px;
+  color:#fff;
+  background:linear-gradient(112deg,#102f4f 5%,#13506a 100%);
 }
 .hero h1{
-  margin:0 0 12px 0;
-  font-size:40px;
-  font-weight:850;
+  margin:0 0 18px;
+  font-size:clamp(28px,3.15vw,46px);
+  font-weight:750;
+  line-height:1.25;
+  letter-spacing:-.02em;
 }
 .hero-sub{
-  font-size:19px;
-  line-height:1.65;
-  margin-bottom:10px;
-  max-width:900px;
+  max-width:42em;
+  margin:0;
+  color:#e0edf2;
+  font-size:17px;
+  line-height:1.8;
 }
-.hero-mission{
-  margin-top:4px;
-  font-size:16px;
-  line-height:1.7;
+.hero-actions,.result-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;}
+.hero-btn,.hero-btn-secondary,.hero-evidence-link{
+  display:inline-flex;
+  align-items:center;
+  min-height:44px;
   font-weight:700;
-  opacity:.96;
 }
-.hero-note{
-  margin-top:5px;
-  font-size:13px;
-  opacity:.82;
-}
-.hero-actions{
-  margin-top:22px;
-  display:flex;
-  gap:10px;
-  flex-wrap:wrap;
-}
-.hero-btn{
-  display:inline-block;
-  padding:11px 18px;
-  border-radius:10px;
-  background:white;
-  color:#174d70 !important;
-  font-weight:800;
+.hero-btn,.hero-btn-secondary{
+  justify-content:center;
+  padding:10px 18px;
+  border:1px solid #d4e5ed;
+  border-radius:8px;
   text-decoration:none !important;
-  cursor:pointer;
 }
-.hero-btn-secondary{
-  display:inline-block;
-  padding:11px 18px;
-  border-radius:10px;
-  border:1px solid rgba(255,255,255,.55);
-  color:white !important;
-  font-weight:750;
-  text-decoration:none !important;
-  cursor:pointer;
+.hero-btn{background:#fff;color:#163e56 !important;}
+.hero-btn:hover{background:#e5f2f3;}
+.hero-btn-secondary{color:#fff !important;}
+.hero-btn-secondary:hover{background:rgba(255,255,255,.12);}
+.hero-evidence{
+  border-left:1px solid #668c9c;
+  padding-left:clamp(25px,4vw,60px);
 }
+.hero-evidence h2{margin:0;font-size:17px;font-weight:700;color:#fff;}
+.hero-stat{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:10px;margin:7px 0;}
+.hero-stat strong{font-size:clamp(40px,4.3vw,62px);font-weight:700;letter-spacing:-.035em;line-height:1.12;}
+.hero-stat span,.hero-evidence p{font-size:14px;color:#e0edf2;}
+.hero-evidence p{margin:4px 0;}
+.hero-evidence-link{color:#fff !important;text-decoration:underline;text-underline-offset:4px;}
+.home-report{margin:0 0 22px;padding:clamp(20px,3vw,38px);border:1px solid #d9e4eb;border-radius:16px;background:#fff;}
+.home-features{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;}
+.home-features > div{border-top:2px solid #9bbdc5;padding-top:14px;}
+.home-features h3{margin:0 0 7px;font-size:18px;font-weight:700;color:#214559;}
+.home-features p,.method-card p{margin:0;color:#4b6070;font-size:15px;line-height:1.75;}
+.method-card p + p{margin-top:8px;}
 .card{
   background:#fff;
   border:1px solid #e7edf3;
@@ -759,99 +770,6 @@ body{
   color:#667585;
   line-height:1.7;
   margin-bottom:15px;
-}
-.metric-row{
-  display:grid;
-  grid-template-columns:repeat(4,1fr);
-  gap:16px;
-  margin-bottom:18px;
-}
-.metric-card{
-  background:white;
-  border:1px solid #e7edf3;
-  border-radius:18px;
-  padding:22px 16px;
-  text-align:center;
-  box-shadow:0 5px 18px rgba(28,61,91,.07);
-}
-.metric-number{
-  color:#1e638f;
-  font-size:34px;
-  line-height:1.1;
-  font-weight:850;
-}
-.metric-label{
-  margin-top:8px;
-  font-size:14px;
-  color:#4f5f6f;
-}
-.metric-note{
-  margin-top:5px;
-  font-size:11px;
-  color:#8a96a3;
-}
-.workflow{
-  display:flex;
-  flex-wrap:wrap;
-  gap:12px;
-  width:100%;
-}
-.flow-card{
-  position:relative;
-  flex:1 1 205px;
-  min-width:0;
-  padding:18px 14px;
-  background:#f7fbfe;
-  border:1px solid #dfeaf2;
-  border-radius:15px;
-  min-height:125px;
-}
-.flow-num{
-  color:#1e638f;
-  font-size:12px;
-  font-weight:850;
-  letter-spacing:1px;
-}
-.flow-title{
-  margin:8px 0 5px 0;
-  font-size:17px;
-  font-weight:820;
-}
-.flow-text{
-  font-size:12px;
-  color:#667585;
-  line-height:1.6;
-}
-.three-grid{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:16px;
-}
-.feature-card{
-  border-radius:15px;
-  padding:18px;
-  background:#f8fbfd;
-  border:1px solid #e1ebf2;
-}
-.feature-title{
-  margin:4px 0 7px 0;
-  font-size:18px;
-  font-weight:820;
-}
-.feature-text{
-  color:#5e6d7c;
-  line-height:1.65;
-  font-size:14px;
-}
-.audience-tag{
-  display:inline-flex;
-  padding:7px 11px;
-  background:#edf5fb;
-  border-radius:999px;
-  color:#315e7e;
-  font-size:13px;
-  font-weight:750;
-  margin:4px 5px 4px 0;
 }
 .mode-tabs{
   display:grid;
@@ -888,10 +806,14 @@ body{
   outline:2px solid #1e638f;
   outline-offset:2px;
 }
-#mobile_result_jump:not(:empty){
-  margin-bottom:12px;
+@media(min-width:768px){
+  #mobile_result_jump .btn{display:none;}
 }
 @media(max-width:767px){
+  .hero{grid-template-columns:1fr;gap:23px;}
+  .hero-evidence{border-left:0;border-top:1px solid #668c9c;padding:18px 0 0;}
+  .hero-sub{font-size:15px;}
+  .home-features{grid-template-columns:1fr;gap:16px;}
   #mobile_result_jump:not(:empty){
     position:fixed;
     right:max(14px,env(safe-area-inset-right));
@@ -905,6 +827,7 @@ body{
     min-height:44px;
     padding:11px 14px;
   }
+  #mobile_result_jump.result-in-view{visibility:hidden;}
 }
 .mode-btn{
   padding:13px 12px;
@@ -1006,7 +929,7 @@ details[open] > .advanced-summary::after{
 .qc-bad{background:#fdeeee;color:#a34b4b;border:1px solid #efcccc;}
 .qc-pending{
   background:#f4f6f8;
-  color:#85919d;
+  color:#586976;
   border:1px solid #dfe5ea;
 }
 .qc-pending .qc-symbol{
@@ -1044,12 +967,16 @@ details[open] > .advanced-summary::after{
   margin-bottom:4px;
 }
 .result-main{
+  margin:0;
   font-size:32px;
   font-weight:850;
   margin-bottom:5px;
 }
+.result-section-title{margin:22px 0 8px;font-size:18px;font-weight:750;}
+.result-actions{margin:14px 0 10px;}
+.result-hero .small-note{margin-top:9px;}
 .result-sub{
-  color:#5d6b79;
+  color:#4b5c6a;
   line-height:1.65;
 }
 .model-grid{
@@ -1119,6 +1046,7 @@ details[open] > .advanced-summary::after{
   color:#687786;
 }
 .surv-value{
+  font-variant-numeric:tabular-nums;
   font-size:24px;
   font-weight:820;
   margin-top:4px;
@@ -1141,6 +1069,7 @@ details[open] > .advanced-summary::after{
   margin-bottom:18px;
 }
 .report-title{
+  margin:0 0 6px;
   font-size:27px;
   font-weight:850;
 }
@@ -1210,9 +1139,7 @@ details[open] > .advanced-summary::after{
   border-radius:11px;
   padding:10px 12px;
 }
-.pair-chip strong{
-  float:right;
-}
+.pair-chip strong{display:block;margin-top:4px;font-size:16px;}
 .vimp-row{
   margin-bottom:11px;
 }
@@ -1232,27 +1159,6 @@ details[open] > .advanced-summary::after{
   height:100%;
   border-radius:999px;
   background:#1e638f;
-}
-.evidence-grid{
-  display:grid;
-  grid-template-columns:repeat(4,1fr);
-  gap:14px;
-}
-.evidence-card{
-  padding:16px;
-  border-radius:14px;
-  background:#f8fbfd;
-  border:1px solid #e1eaf1;
-}
-.evidence-number{
-  font-size:27px;
-  font-weight:820;
-  color:#1e638f;
-}
-.evidence-label{
-  margin-top:5px;
-  font-size:13px;
-  color:#536372;
 }
 .roadmap{
   display:flex;
@@ -1276,7 +1182,7 @@ details[open] > .advanced-summary::after{
   color:#8796a4;
 }
 .small-note{
-  color:#74818e;
+  color:#536574;
   font-size:12px;
   line-height:1.65;
 }
@@ -1298,147 +1204,49 @@ details[open] > .advanced-summary::after{
 }
 
 
-.maturity-strip{
-  display:flex;
-  align-items:flex-start;
-  gap:14px;
-  padding:16px 18px;
-  margin-bottom:18px;
-  border-radius:15px;
-  background:linear-gradient(90deg,#edf6fb,#f8fbfd);
-  border:1px solid #d4e6f1;
-}
-.maturity-label{
-  flex:0 0 auto;
-  padding:6px 10px;
-  border-radius:999px;
-  background:#1e638f;
-  color:white;
-  font-size:12px;
-  font-weight:800;
-}
-.maturity-text{
-  color:#435566;
-  line-height:1.7;
-  font-size:14px;
-}
-.tech-principle{
-  display:grid;
-  grid-template-columns:1fr 44px 1fr;
-  gap:14px;
-  align-items:stretch;
-}
-.tech-stage{
-  background:#f8fbfd;
-  border:1px solid #dfeaf2;
-  border-radius:16px;
-  padding:20px;
-}
-.tech-stage-title{
-  font-size:18px;
-  font-weight:820;
-  margin-bottom:5px;
-}
-.tech-stage-sub{
-  font-size:12px;
-  color:#71808e;
-  margin-bottom:15px;
-  line-height:1.6;
-}
-.tech-step{
-  display:grid;
-  grid-template-columns:34px 1fr;
-  gap:10px;
-  align-items:start;
-  padding:10px 0;
-  border-bottom:1px solid #edf1f4;
-}
-.tech-step:last-child{
-  border-bottom:none;
-}
-.tech-num{
-  width:30px;
-  height:30px;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  border-radius:9px;
-  background:#e8f3fa;
-  color:#1e638f;
-  font-weight:850;
-  font-size:12px;
-}
-.tech-step-title{
-  font-weight:800;
-  margin-bottom:3px;
-}
-.tech-step-text{
-  color:#657482;
-  font-size:12px;
-  line-height:1.55;
-}
-.tech-arrow-column{
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  color:#7b91a5;
-  font-size:30px;
-  font-weight:300;
-}
-.tech-output-grid{
-  display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:9px;
+.report-scope{
   margin-top:12px;
-}
-.tech-output{
-  padding:10px 11px;
-  border-radius:11px;
-  background:white;
-  border:1px solid #e1e9ef;
+  color:#526372;
   font-size:12px;
-  font-weight:750;
-  color:#405363;
+  line-height:1.65;
 }
-.transparency-note{
-  margin-top:15px;
-  padding:13px 15px;
-  border-left:4px solid #1e638f;
-  background:#f5f9fc;
-  color:#536473;
-  line-height:1.7;
-  font-size:12px;
-}
-@media(max-width:900px){
-  .tech-principle{
-    grid-template-columns:1fr;
-  }
-  .tech-arrow-column{
-    transform:rotate(90deg);
-    min-height:25px;
-  }
-}
-
+body:has(.tab-pane.active #report_ui .report-shell) .site-footer{display:none;}
+.footer-divider{padding:0 8px;}
 .site-footer{
   max-width:1340px;
   margin:8px auto 24px auto;
   padding:13px 20px;
-  color:#74818e;
+  color:#536574;
   font-size:12px;
   line-height:1.7;
   text-align:center;
 }
 
 @media(max-width:950px){
-  .metric-row,.evidence-grid{grid-template-columns:repeat(2,1fr);}
-  .three-grid,.model-grid{grid-template-columns:1fr;}
+  .model-grid{grid-template-columns:1fr;}
   .qc-grid{grid-template-columns:1fr 1fr;}
 }
 @media(max-width:600px){
-  .metric-row,.evidence-grid,.survival-summary,.qc-grid{grid-template-columns:1fr;}
-  .flow-card{flex-basis:100%;}
-  .hero{padding:28px 24px;}
-  .hero h1{font-size:30px;}
+  .container-fluid{padding-left:15px;padding-right:15px;}
+  .tab-pane .row{margin-left:0;margin-right:0;}
+  .tab-pane .row > [class*='col-']{padding-left:0;padding-right:0;}
+  .hero{padding:24px 18px;margin-bottom:14px;border-radius:14px;}
+  .hero h1{margin-bottom:12px;}
+  .hero-actions{margin-top:16px;}
+  .home-report,.card,.report-shell{padding:16px;border-radius:14px;}
+  .qc-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+  .qc-badge{padding:9px;}
+  .result-hero{padding:15px;}
+  .result-main{font-size:26px;}
+  .survival-summary{gap:5px;}
+  .surv-mini{padding:9px 2px;}
+  .surv-value{font-size:clamp(17px,5.1vw,23px);}
+  .data-table th,.data-table td{padding:6px 4px;}
+  .pair-row{grid-template-columns:minmax(65px,auto) minmax(0,1fr);gap:6px;}
+  .pair-values{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;}
+  .pair-chip{padding:7px;}
+  .upload-zone{padding:12px;}
+  .report-title{font-size:23px;}
   .report-header{display:block;}
   .report-meta{text-align:left;margin-top:9px;}
 }
@@ -1460,7 +1268,8 @@ details[open] > .advanced-summary::after{
 
 css_text <- paste0(css_text, "
 .input-group-title{font-size:14px;font-weight:800;color:#27485f;margin:13px 0 8px 0;}
-.clinical-input-grid{display:grid;grid-template-columns:1fr;gap:4px;}
+.clinical-input-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;}
+.clinical-input-grid > .shiny-input-container{min-width:0;}
 .model-grid.three{grid-template-columns:repeat(3,minmax(0,1fr));}
 .reliability-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0;}
 .reliability-card{padding:16px;border-radius:14px;border:1px solid #dfe7ee;background:#f7fafc;min-height:132px;}
@@ -1469,22 +1278,22 @@ css_text <- paste0(css_text, "
 .reliability-red{background:#fdeeee;border-color:#efcccc;}
 .reliability-title{font-size:14px;font-weight:850;margin-bottom:7px;}
 .reliability-text{font-size:17px;font-weight:820;margin-bottom:5px;}
-.reliability-detail{font-size:11px;line-height:1.55;color:#677583;}
+.reliability-detail{font-size:12px;line-height:1.55;color:#526471;}
 .xai-table td:nth-child(3){font-weight:800;}
 .perf-block{padding:14px 0;border-bottom:1px solid #edf1f4;}
 .perf-block:last-child{border-bottom:none;}
+.csv-help .model-grid{margin:10px 0 0;}
 .perf-title{font-size:14px;font-weight:820;margin-bottom:9px;color:#344b5e;}
 .perf-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
 .perf-cell{padding:9px;border-radius:10px;background:#f6f9fb;text-align:center;}
-.perf-cell span{display:block;font-size:10px;color:#71808e;}
+.perf-cell span{display:block;font-size:12px;color:#526471;}
 .perf-cell strong{display:block;margin-top:3px;font-size:15px;}
-.xai-note{font-size:11px;color:#71808e;line-height:1.6;margin-top:8px;}
+.xai-note{font-size:12px;color:#536574;line-height:1.65;margin-top:8px;}
 .multimodal-chip-row{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0 3px 0;}
 .multimodal-chip{padding:6px 9px;border-radius:999px;background:#edf5fb;color:#315e7e;font-size:11px;font-weight:750;}
 @media(max-width:950px){.model-grid.three,.reliability-grid{grid-template-columns:1fr;}.perf-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:600px){.perf-grid{grid-template-columns:1fr 1fr;}}
 .validation-hero{padding:22px;border-radius:17px;background:linear-gradient(135deg,#eef7fc 0%,#f8fbfd 100%);border:1px solid #d4e6f1;margin-bottom:18px;}
-.validation-hero-title{font-size:22px;font-weight:850;color:#173f5f;margin-bottom:7px;}
 .validation-hero-text{font-size:13px;line-height:1.7;color:#526676;}
 .validation-chain{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 6px 0;}
 .validation-step{padding:13px 12px;border-radius:12px;background:#fff;border:1px solid #dfe8ef;text-align:center;}
@@ -1518,11 +1327,8 @@ css_text <- paste0(css_text, "
 .validation-details-body{
   margin-top:14px;
 }
-.evidence-note{margin-top:10px;padding:12px 14px;border-radius:11px;background:#f7fafc;border:1px solid #e4ebf1;font-size:12px;line-height:1.65;color:#5b6e7e;}
-.evidence-line + .evidence-line{margin-top:4px;}
-.evidence-line strong{color:#274f6c;}
 .calibration-note{margin-top:10px;padding:12px 14px;border-radius:11px;background:#fff7e8;border:1px solid #efdcae;font-size:12px;line-height:1.65;color:#725820;}
-/* V4.6：03区域重新计算时保持旧画面可见，避免Shiny默认opacity变化造成闪烁 */
+/* 结果重算时保持文本和图形的透明度，避免闪烁。 */
 #prediction_area.recalculating,
 #no_prediction_hint.recalculating,
 #assessment_survival_plot.recalculating{
@@ -1530,35 +1336,27 @@ css_text <- paste0(css_text, "
   transition:none !important;
 }
 
-.crossplatform-focus{margin:0 0 12px 0;padding:13px 15px;border-radius:12px;background:#eef7fc;border:1px solid #c7e1f0;color:#274f69;font-size:12px;line-height:1.7;}
-.crossplatform-focus strong{color:#155e8a;font-size:13px;}
-.crossplatform-focus .focus-number{font-size:22px;font-weight:850;color:#1e638f;margin:0 4px;}
-
 @media(max-width:950px){.validation-chain{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:600px){.validation-chain{grid-template-columns:1fr;}}
 ")
 
 
 # ------------------------------------------------------------
-# V43_COMPETITION_POLISH: evidence hierarchy + calibration wording + cross-platform labeling
 # 5. UI
 # ------------------------------------------------------------
 ui <- navbarPage(
-  title = "NeuroLLPSAI",
+  title = actionLink("brand_home", "NeuroLLPSAI", title = "返回首页"),
   id = "tabs",
+  windowTitle = "NeuroLLPSAI · 神经母细胞瘤预后研究",
+  lang = "zh-CN",
+  collapsible = TRUE,
   header = tags$head(
     tags$style(HTML(css_text)),
-    tags$script(src = "case-controls.js"),
-    tags$script(HTML("
-      $(document).on('click', '.navbar-brand', function(e){
-        e.preventDefault();
-        Shiny.setInputValue('brand_home', Date.now(), {priority:'event'});
-      });
-    "))
+    tags$script(src = "case-controls.js")
   ),
   footer = div(
     class = "site-footer",
-    "NeuroLLPSAI · 多模态云端科研应用原型 · 当前阶段不用于临床诊疗决策"
+    "NeuroLLPSAI", span(class = "footer-divider", "·"), research_scope
   ),
 
   # ====================== 首页 ==============================
@@ -1567,119 +1365,34 @@ ui <- navbarPage(
     fluidPage(
       div(
         class = "hero",
-        div(class = "hero-kicker", "AI+X · MULTIMODAL NEUROBLASTOMA PROGNOSIS"),
-        h1("NeuroLLPSAI"),
         div(
-          class = "hero-sub",
-          "融合MYCN、临床分层与LLPS相关分子特征的可解释多模态生存人工智能原型"
-        ),
-        div(
-          class = "hero-mission",
-          "将标准化临床—分子输入转化为可解释、可追溯、带可靠性提示的预后研究信息"
-        ),
-        div(
-          class = "hero-note",
-          "10项多模态输入（年龄 / MYCN / INSS + 7基因） → 自动质控 → Fusion RSF → 患者级XAI → AI可靠性 → 报告输出"
-        ),
-        div(
-          class = "hero-actions",
-          actionLink("go_assess", "开始智能评估", class = "hero-btn"),
-          actionLink("go_report_demo", "查看报告结构", class = "hero-btn-secondary")
-        )
-      ),
-
-      div(
-        class = "metric-row",
-        metric_card(sprintf("%.3f", external_fusion$C_index), "独立外部 C-index",
-                    sprintf("E-MTAB-8248 n=%d · Bootstrap 95%% CI %s", external_uncertainty$n, external_cindex_ci)),
-        metric_card(sprintf("%.3f / %.3f", external_fusion$AUC_3y, external_fusion$AUC_5y), "外部 3年 / 5年 AUC",
-                    sprintf("1年 AUC %.3f", external_fusion$AUC_1y)),
-        metric_card(sprintf("%.4f", external_prediction_error$ibs_1to5y), "外部预测误差", "1–5年 IBS · 越低越好"),
-        metric_card(reliability_percent(external_reliability_summary$stable, external_uncertainty$n), "外部局部稳定",
-                    sprintf("%d/%d 例在14次轻微扰动下无标签翻转", external_reliability_summary$stable, external_uncertainty$n))
-      ),
-      div(
-        class = "evidence-note",
-        div(
-          class = "evidence-line",
-          strong("独立外部验证："),
-          sprintf("E-MTAB-8248 完整病例 %d 例，Fusion RSF C-index %.3f（Bootstrap 95%% CI %s）。",
-                  external_uncertainty$n, external_fusion$C_index, external_cindex_ci)
-        ),
-        div(
-          class = "evidence-line",
-          strong("解释边界："),
-          "外部校准提示一定风险高估倾向，1/3/5年生存概率应结合风险百分位与AI可靠性信息解释。"
-        )
-      ),
-
-
-      div(
-        class = "card",
-        div(class = "section-title", "一个完整的多模态AI科研闭环"),
-        div(
-          class = "section-sub",
-          "NeuroLLPSAI不是单纯展示风险分数，而是把生物学特征发现、临床—分子AI推理、局部解释与可靠性检查组织为同一工作流。"
-        ),
-        div(
-          class = "workflow",
-          div(class = "flow-card",
-              div(class = "flow-num", "STEP 01"),
-              div(class = "flow-title", "多模态输入"),
-              div(class = "flow-text", "输入年龄分层、MYCN、INSS及7基因标准化表达。")),
-          div(class = "flow-card",
-              div(class = "flow-num", "STEP 02"),
-              div(class = "flow-title", "自动质控"),
-              div(class = "flow-text", "检查输入完整性、数值格式及训练分布覆盖。")),
-          div(class = "flow-card",
-              div(class = "flow-num", "STEP 03"),
-              div(class = "flow-title", "Fusion RSF"),
-              div(class = "flow-text", "核心AI联合学习临床、MYCN与分子特征的非线性生存关系。")),
-          div(class = "flow-card",
-              div(class = "flow-num", "STEP 04"),
-              div(class = "flow-title", "XAI + 可靠性"),
-              div(class = "flow-text", "解释患者级风险驱动因素，并报告数据覆盖、模型一致性和局部稳定性。")),
-          div(class = "flow-card",
-              div(class = "flow-num", "STEP 05"),
-              div(class = "flow-title", "结构化报告"),
-              div(class = "flow-text", "形成可保存、可追溯的科研评估报告。"))
-        )
-      ),
-
-      fluidRow(
-        column(
-          7,
+          class = "hero-intro",
+          h1("神经母细胞瘤预后评估"),
+          tags$p(class = "hero-sub", "结合诊断年龄、MYCN 扩增状态、INSS 分期和七个液–液相分离（LLPS）相关基因的表达，评估研究样本的风险分层与生存概率。"),
           div(
-            class = "card",
-            div(class = "section-title", "面向谁使用？"),
-            span(class = "audience-tag", "儿童肿瘤临床科研人员"),
-            span(class = "audience-tag", "转化医学研究人员"),
-            span(class = "audience-tag", "分子检测/生信分析人员"),
-            br(), br(),
-            div(
-              class = "section-sub",
-              "当前原型面向科研和场景验证，不面向普通患者自诊，也不替代临床分期、病理、影像、治疗反应或医生综合判断。"
-            )
+            class = "hero-actions",
+            actionLink("go_assess", "开始评估", class = "hero-btn"),
+            actionLink("go_report_demo", "查看评估报告", class = "hero-btn-secondary")
           )
         ),
-        column(
-          5,
-          div(
-            class = "card",
-            div(class = "section-title", "核心技术"),
-            div(class = "feature-text", strong("MYCN × LLPS："), "用于上游生物学约束和七基因特征发现。"),
-            br(),
-            div(class = "feature-text", strong("多模态Fusion RSF："), "患者级输入包含年龄≥18月、MYCN、INSS和7基因表达。"),
-            br(),
-            div(class = "feature-text", strong("XAI + 可靠性："), "解释模型局部行为，并识别分布外、模型分歧或局部敏感病例。")
-          )
+        tags$section(
+          class = "hero-evidence",
+          tags$h2("外部队列验证"),
+          div(class = "hero-stat", strong(sprintf("%.3f", external_fusion$C_index)), span("风险排序一致性（C-index）")),
+          tags$p(sprintf("Fusion RSF · E-MTAB-8248 · %d 例", external_uncertainty$n)),
+          tags$p(sprintf("95%% 置信区间 %s", external_cindex_ci)),
+          actionLink("home_validation", "查看模型对照与校准", class = "hero-evidence-link")
         )
       ),
-
-      div(
-        class = "card footer-box",
-        strong("产品定位："),
-        "面向临床科研与转化研究场景的云端可交互应用原型；尚未进入临床部署阶段。"
+      tags$section(
+        class = "home-report",
+        tags$h2(class = "section-title", "评估报告里有什么"),
+        div(
+          class = "home-features",
+          div(tags$h3("风险分层"), tags$p("显示样本在训练队列中的风险百分位，以及 1、3、5 年预测总生存率。")),
+          div(tags$h3("个体解释"), tags$p("逐项替换临床或基因输入，查看哪些特征对这个样本的模型评分影响较大。")),
+          div(tags$h3("结果核查"), tags$p("对照三个模型的风险分组，检查表达值的训练范围，以及轻微扰动是否改变分组。"))
+        )
       )
     )
   ),
@@ -1697,17 +1410,17 @@ ui <- navbarPage(
             tags$h2(class = "section-title", "多模态数据输入"),
             div(
               class = "info-strip",
-              "载入示例可直接查看结果。评估新样本时，请提供七基因表达并选择三项临床资料。"
+              "选一个示例可直接查看结果。评估自己的样本时，请填写下方资料。"
             ),
             div(
               class = "mode-tabs",
               actionButton("demo_low", "低风险示例"),
               actionButton("demo_high", "高风险示例"),
-              actionButton("demo_boundary", "临界示例", title = "合成样本，用于展示模型分歧和扰动翻转")
+              actionButton("demo_boundary", "临界示例")
             ),
-            tags$p(class = "small-note", "临界示例为合成样本，用来观察模型分歧和扰动翻转。"),
+            tags$p(class = "small-note", "高、低风险示例取自训练集。临界示例为合成样本。"),
 
-            div(class = "input-group-title", "临床与MYCN输入"),
+            div(class = "input-group-title", "临床资料"),
             div(
               class = "clinical-input-grid",
               radioButtons(
@@ -1733,7 +1446,7 @@ ui <- navbarPage(
               )
             ),
 
-            div(class = "input-group-title", "分子表达输入"),
+            div(class = "input-group-title", "七基因表达"),
             div(
               class = "upload-zone",
               fileInput(
@@ -1745,7 +1458,7 @@ ui <- navbarPage(
               ),
               textInput(
                 "sample_id",
-                "样本编号（请用匿名编号）",
+                "匿名样本编号",
                 value = "",
                 placeholder = "例如 NB-001"
               ),
@@ -1759,7 +1472,7 @@ ui <- navbarPage(
                 tags$summary(class = "advanced-summary", "CSV 格式、表达尺度与精度"),
                 tags$p(class = "small-note", "模板中每个基因占一行，保留 Gene 和 Expression 两列。临床资料分别在上方填写。"),
                 tags$p(class = "small-note", "训练使用 GSE49710 的已处理微阵列表达。请使用与训练数据可比的处理后表达值。服务器按原值计算，原始测序计数、TPM 和 qPCR Ct 需先另行建立并验证平台映射。"),
-                tags$p(class = "small-note", "示例 CSV 保留原值（最多 17 位有效数字）。请原样上传，按下列条件选择年龄、MYCN 和 INSS。用报告中舍入后的表达值重算，预测可能变化。"),
+                tags$p(class = "small-note", "示例 CSV 和导出报告均保留最多 17 位有效数字。复算时请保留原始精度，并使用对应的临床资料。"),
                 tags$ul(
                   class = "small-note list-unstyled",
                   tags$li("低风险 · <18 月、未扩增、1 期"),
@@ -1777,7 +1490,6 @@ ui <- navbarPage(
             tags$details(
               class = "advanced-panel",
               tags$summary(class = "advanced-summary", "手动编辑七基因表达"),
-              tags$p(class = "small-note", "编辑后请核对质控区，再运行评估。"),
               div(
                 id = "manual_inputs",
                 lapply(genes, function(g) numericInput(paste0("manual_", g), g, value = "", step = "any"))
@@ -1793,7 +1505,7 @@ ui <- navbarPage(
             br(),
             actionButton(
               "run_ai",
-              "运行多模态AI预后评估",
+              "运行评估",
               class = "btn-primary",
               width = "100%"
             )
@@ -1806,7 +1518,7 @@ ui <- navbarPage(
             class = "card assessment-result",
             id = "assessment_results",
             tabindex = "-1",
-            tags$h2(class = "section-title", "预测、解释与可靠性"),
+            tags$h2(class = "section-title", "评估结果"),
             uiOutput("no_prediction_hint"),
             uiOutput("prediction_area")
           )
@@ -1831,7 +1543,7 @@ ui <- navbarPage(
       div(
         id = "external_validation_summary",
         class = "validation-hero",
-        tags$h2(class = "section-title", "独立外部验证"),
+        tags$h2(class = "section-title", "外部队列验证"),
         div(class = "validation-hero-text", sprintf("E-MTAB-8248，%d 例完整病例，%d 个死亡事件。", external_uncertainty$n, external_uncertainty$events)),
         div(
           class = "validation-comparison",
@@ -1840,8 +1552,8 @@ ui <- navbarPage(
         ),
         div(
           class = "validation-hero-text",
-          tags$p(sprintf("复赛审计复算的配对差值为 %+.3f，95%% 区间 %+.3f 至 %+.3f。",
-                         external_fusion$C_index - external_clinical$C_index,
+          tags$p(sprintf("两模型 C-index 的配对差值为 %+.3f，95%% 区间为 %+.3f 至 %+.3f，包含 0。",
+                         external_uncertainty$paired_difference,
                          external_uncertainty$paired_low, external_uncertainty$paired_high)),
           sprintf("Fusion RSF 的 1 / 3 / 5 年 AUC 为 %.3f / %.3f / %.3f。", external_fusion$AUC_1y, external_fusion$AUC_3y, external_fusion$AUC_5y)
         ),
@@ -1861,89 +1573,35 @@ ui <- navbarPage(
             class = "validation-chain",
             div(class = "validation-step", strong("246"), span("GSE49710\n预定义训练")),
             div(class = "validation-step", strong("247"), span("GSE49710\n内部验证")),
-            div(class = "validation-step validation-step-core", strong(external_uncertainty$n), span("E-MTAB-8248\n独立外部验证")),
+            div(class = "validation-step validation-step-core", strong(external_uncertainty$n), span("E-MTAB-8248\n外部验证")),
             div(class = "validation-step validation-step-extension", strong("417"), span("Agilent + Affymetrix\n跨平台稳健性扩展"))
           )
         ),
 
-      div(
-        class = "three-grid",
-        div(
-          class = "feature-card",
-          div(class = "feature-title", "科研队列风险分层"),
-          div(class = "feature-text", "把年龄、MYCN、INSS和7基因表达转化为统一的多模态AI风险百分位与1/3/5年生存预测。")
-        ),
-        div(
-          class = "feature-card",
-          div(class = "feature-title", "转化医学解释"),
-          div(class = "feature-text", "以MYCN相关转录改变与LLPS候选空间为生物学起点，并对单患者Fusion RSF预测进行局部扰动解释。")
-        ),
-        div(
-          class = "feature-card",
-          div(class = "feature-title", "AI可靠性识别"),
-          div(class = "feature-text", "同时检查训练分布覆盖、三个模型的风险方向一致性及轻微扰动下的局部稳定性。")
-        )
+      tags$section(
+        class = "card method-card",
+        tags$h3(class = "section-title", "模型如何使用七基因表达"),
+        tags$p(strong("基因筛选　"), "将 MYCN 扩增相关差异基因与 DrLLPS 候选基因取交集，再经生存分析和 LASSO-Cox 筛出七个基因。"),
+        tags$p(strong("样本评估　"), "锁定的随机生存森林（Fusion RSF）将七基因表达与诊断年龄、MYCN 扩增状态和 INSS 分期合并，输出风险评分和生存估计。")
       ),
-
-      br(),
-
-      div(
-        class = "card",
-        div(class = "section-title", "核心技术原理"),
-        div(class = "section-sub", "网页只展示竞赛演示所需的关键链路；更完整的方法学和参数见项目文档。"),
-        div(
-          class = "tech-principle",
-          div(
-            class = "tech-stage",
-            div(class = "tech-stage-title", "A · 生物学约束特征发现"),
-            div(class = "tech-stage-sub", "MYCN与LLPS用于上游候选空间约束，不等同于直接测量液-液相分离。"),
-            div(class = "tech-step", div(class = "tech-num", "01"), div(div(class = "tech-step-title", "MYCN相关转录差异"), div(class = "tech-step-text", "比较MYCN扩增与非扩增样本，获得MYCN相关差异表达特征。"))),
-            div(class = "tech-step", div(class = "tech-num", "02"), div(div(class = "tech-step-title", "LLPS候选空间约束"), div(class = "tech-step-text", "与DrLLPS相关基因求交，缩小生物学候选空间。"))),
-            div(class = "tech-step", div(class = "tech-num", "03"), div(div(class = "tech-step-title", "七基因特征形成"), div(class = "tech-step-text", "经生存分析与LASSO-Cox筛选形成7基因分子特征，并建立训练集锁定的最终多因素Cox参照。")))
-          ),
-          div(class = "tech-arrow-column", "→"),
-          div(
-            class = "tech-stage",
-            div(class = "tech-stage-title", "B · 多模态AI与解释"),
-            div(class = "tech-stage-sub", "患者级推理阶段真实输入年龄≥18月、MYCN、INSS及7基因表达。"),
-            div(class = "tech-step", div(class = "tech-num", "04"), div(div(class = "tech-step-title", "Multimodal Fusion RSF"), div(class = "tech-step-text", "锁定随机生存森林联合建模临床、MYCN与分子特征的非线性/高阶关系。"))),
-            div(class = "tech-step", div(class = "tech-num", "05"), div(div(class = "tech-step-title", "患者级XAI + 可靠性"), div(class = "tech-step-text", "逐特征边际扰动解释模型局部行为；并报告数据覆盖、模型一致性和局部敏感性。"), div(class = "tech-output-grid", div(class = "tech-output", "风险百分位"), div(class = "tech-output", "1 / 3 / 5年预测"), div(class = "tech-output", "局部风险驱动"), div(class = "tech-output", "三维可靠性"))))
-          )
-        ),
-        div(
-          class = "transparency-note",
-          strong("MYCN在当前系统中的双重角色： "),
-          "一方面作为上游特征发现的生物学锚点；另一方面作为Fusion RSF真实患者级输入，与年龄、INSS和7基因表达共同参与推理。"
-        )
-      ),
-
-      div(
-        class = "evidence-grid",
-        div(class = "evidence-card", div(class = "evidence-number", sprintf("%d / %d", external_reliability_summary$agreement_3of3, external_uncertainty$n)), div(class = "evidence-label", "外部3/3模型方向一致")),
-        div(class = "evidence-card", div(class = "evidence-number", sprintf("%d / %d", external_reliability_summary$coverage_good, external_uncertainty$n)), div(class = "evidence-label", "外部训练分布覆盖良好")),
-        div(class = "evidence-card", div(class = "evidence-number", "0.914"), div(class = "evidence-label", "364例同患者跨技术7基因Spearman中位数")),
-        div(class = "evidence-card", div(class = "evidence-number", "286 + 131"), div(class = "evidence-label", "Agilent / Affymetrix非重叠扩展病例"))
-      ),
-
-      br(),
 
       fluidRow(
         column(
           6,
           div(
             class = "card",
-            div(class = "section-title", "内部验证：同一247例"),
+            tags$h3(class = "section-title", "内部验证 · GSE49710"),
             uiOutput("internal_perf_ui"),
-            div(class = "small-note", "临床Cox本身具有较强预后能力；Fusion RSF并非在全部内部指标上最高，因此仅报告数值表现，不作显著性或全面优越性表述。")
+            div(class = "small-note", "三个模型均在同一组 247 例样本上评估。")
           )
         ),
         column(
           6,
           div(
             class = "card",
-            div(class = "section-title", "独立外部验证：E-MTAB-8248"),
+            tags$h3(class = "section-title", "外部验证 · E-MTAB-8248"),
             uiOutput("external_perf_ui"),
-            div(class = "small-note", "Fusion RSF与Clinical Cox采用MYCN完整病例n=222；模型在外部结局评价后未重新调参。Final multivariable Cox为训练246例锁定的可解释分子参照。")
+            div(class = "small-note", sprintf("原队列有 223 例。表中三个模型均在 MYCN 等资料完整的 %d 例上比较。", external_uncertainty$n))
           )
         )
       ),
@@ -1953,27 +1611,33 @@ ui <- navbarPage(
           6,
           div(
             class = "card",
-            div(class = "section-title", "Bootstrap不确定性 + 预测误差"),
+            tags$h3(class = "section-title", "区间估计与预测误差"),
             div(class = "pair-row", div(class = "pair-time", "C-index"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.3f", external_fusion$C_index))), div(class = "pair-chip", "95%CI", strong(external_cindex_ci)))),
             div(class = "pair-row", div(class = "pair-time", "1–5年IBS"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.4f", external_prediction_error$ibs_1to5y))), div(class = "pair-chip", "Clinical Cox", strong(sprintf("%.4f", external_prediction_error$clinical_ibs))))),
-            div(class = "small-note", "配对Bootstrap基于固定外部预测重采样，不重新训练或调参。Fusion相较Clinical Cox的指标差值CI均跨0，因此仅表述数值提升；IBS越低越好。")
+            div(class = "small-note", "对同一批外部病例的固定预测配对重采样 1,000 次，取第 2.5 和 97.5 百分位数。IBS 沿用原验证记录，数值越低，预测误差越小。")
           )
         ),
         column(
           6,
           div(
             class = "card",
-            div(class = "section-title", "跨平台迁移性验证（非优效性比较）"),
+            tags$h3(class = "section-title", "跨平台表达与辅助模型"),
             div(
-              class = "crossplatform-focus",
-              strong("跨技术主证据："),
-              "364例同患者配对桥接中，7基因表达排序在不同技术体系下高度保留；Spearman中位数",
-              span(class = "focus-number", "0.914"),
-              "，且7/7基因均>0.70。"
+              class = "pair-row",
+              div(class = "pair-time", sprintf("配对 %d 例", crossplatform_evidence$paired_bridge_n)),
+              div(class = "pair-values",
+                  div(class = "pair-chip", "七基因相关系数中位数", strong(sprintf("%.3f", crossplatform_evidence$median_spearman))),
+                  div(class = "pair-chip", "各基因 Spearman 相关系数", strong(">0.70")))
             ),
-            div(class = "pair-row", div(class = "pair-time", "桥接364"), div(class = "pair-values", div(class = "pair-chip", "7基因Spearman中位数", strong("0.914")), div(class = "pair-chip", "7/7基因", strong(">0.70")))),
-            div(class = "pair-row", div(class = "pair-time", "扩展417"), div(class = "pair-values", div(class = "pair-chip", "辅助Rank Fusion RSF", strong("C-index 0.766")), div(class = "pair-chip", "临床基线Clinical Cox", strong("0.810")))),
-            div(class = "small-note", strong("解释边界："), "该417例分析用于验证分子风险结构的跨技术可迁移性，而非证明辅助Fusion优于临床基线。417例由Agilent 286例和HG-U133plus2 131例构成；预定义rank-based辅助模型未超过Clinical Cox，因此仅作为稳健性扩展证据，不替代核心Fusion RSF。")
+            div(
+              class = "pair-row",
+              div(class = "pair-time", sprintf("扩展 %d 例", crossplatform_evidence$nonoverlap_n)),
+              div(class = "pair-values",
+                  div(class = "pair-chip", "辅助 Rank RSF C-index", strong(sprintf("%.3f", crossplatform_evidence$rank_rsf_cindex_all))),
+                  div(class = "pair-chip", "临床 Cox C-index", strong(sprintf("%.3f", crossplatform_evidence$clinical_cindex_all))))
+            ),
+            div(class = "small-note", sprintf("配对分析比较同一患者的跨技术表达。扩展队列含 Agilent %d 例和 Affymetrix %d 例，采用单独的秩转换辅助模型。",
+                                              crossplatform_evidence$agilent_n, crossplatform_evidence$affy_n))
           )
         )
       ),
@@ -1983,16 +1647,16 @@ ui <- navbarPage(
           6,
           div(
             class = "card",
-            div(class = "section-title", "Fusion RSF全局变量重要性"),
+            tags$h3(class = "section-title", "Fusion RSF 变量重要性"),
             uiOutput("vimp_ui"),
-            div(class = "small-note", "Permutation importance描述变量对模型预测性能的贡献，不代表因果效应。")
+            div(class = "small-note", "置换某个特征后，预测性能下降越多，该特征的重要性越高。")
           )
         ),
         column(
           6,
           div(
             class = "card",
-            div(class = "section-title", "AI可靠性审计：内部247 + 外部222"),
+            tags$h3(class = "section-title", "可靠性指标 · 内部 / 外部"),
             div(class = "reliability-grid",
                 reliability_comparison("模型一致性", "3/3方向一致",
                                        internal_reliability$model_agreement_3of3, external_reliability_summary$agreement_3of3),
@@ -2009,27 +1673,21 @@ ui <- navbarPage(
           6,
           div(
             class = "card",
-            div(class = "section-title", "实验支持"),
-            uiOutput("qpcr_ui"),
-            br(),
-            div(class = "small-note", "现有qPCR仅作为表达方向支持；CHD5未可靠定量，不作直接因果结论。")
+            tags$h3(class = "section-title", "七基因 qPCR 表达方向"),
+            uiOutput("qpcr_ui")
           )
         ),
         column(
           6,
           div(
             class = "card",
-            div(class = "section-title", "从科研原型到应用转化"),
+            tags$h3(class = "section-title", "后续验证计划"),
             div(class = "roadmap",
-                div(class = "road-step road-step-current", "当前：云端科研应用原型"),
-                div(class = "road-arrow", "→"),
                 div(class = "road-step", "多中心回顾性验证"),
                 div(class = "road-arrow", "→"),
                 div(class = "road-step", "跨平台标准化与校准"),
                 div(class = "road-arrow", "→"),
-                div(class = "road-step", "前瞻性研究验证")),
-            br(),
-            div(class = "small-note", "该路线为后续转化规划，不代表当前系统已经具备临床部署资质。")
+                div(class = "road-step", "前瞻性研究验证"))
           )
         )
       )
@@ -2063,6 +1721,10 @@ server <- function(input, output, session) {
 
   observeEvent(input$go_assess, {
     updateNavbarPage(session, "tabs", selected = "智能评估")
+  })
+
+  observeEvent(input$home_validation, {
+    updateNavbarPage(session, "tabs", selected = "验证与应用")
   })
 
   replace_draft <- function(case) {
@@ -2266,18 +1928,18 @@ server <- function(input, output, session) {
       green = status_badge(TRUE, "训练分布覆盖良好", ""),
       yellow = status_badge(FALSE, "", paste0("接近分布边缘：", paste(qc$outside_1_99, collapse = "、")), warn = TRUE),
       red = status_badge(FALSE, "", paste0("超训练范围：", paste(qc$outside_minmax, collapse = "、"))),
-      invalid = div(class = "qc-badge qc-pending", "○", div(class = "qc-text", "训练分布尚未评估"))
+      invalid = status_badge(FALSE, "", "训练分布尚未评估", pending = TRUE)
     )
 
     tagList(
       div(class = "small-note", paste0("当前数据源：", case$source)),
       div(
         class = "qc-grid",
-        status_badge(qc$clinical_ok, "三项临床变量已确认", "请确认年龄、MYCN及INSS"),
-        status_badge(nzchar(case$sample_id), "样本编号已填写", "请填写匿名样本编号"),
+        status_badge(qc$clinical_ok, "三项临床变量已确认", "待填写临床资料", pending = TRUE),
+        status_badge(nzchar(case$sample_id), "样本编号已填写", "待填写匿名编号", pending = TRUE),
         if (is.null(case$values)) {
           text <- if (is.null(case$upload)) "等待7基因表达" else "正在读取CSV"
-          div(class = "qc-badge qc-pending", "○", div(class = "qc-text", text))
+          status_badge(FALSE, "", text, pending = TRUE)
         } else {
           status_badge(qc$finite_ok, "7/7表达值有效", paste0("存在无效数值：", paste(qc$invalid_genes, collapse = "、")))
         },
@@ -2321,10 +1983,11 @@ server <- function(input, output, session) {
     if (is.null(prediction())) return(NULL)
     tags$a(href = "#assessment_results", class = "btn btn-primary", "查看本次结果")
   })
+  outputOptions(output, "mobile_result_jump", suspendWhenHidden = FALSE)
 
   output$no_prediction_hint <- renderUI({
     if (!is.null(prediction())) return(NULL)
-    div(class = "info-strip", strong("等待AI推理："), "完成临床变量选择与7基因表达输入，通过必要质控后运行多模态AI评估。")
+    div(class = "info-strip", "选择一个示例，或填写样本资料后点击“运行评估”。")
   })
 
   output$prediction_area <- renderUI({
@@ -2341,38 +2004,33 @@ server <- function(input, output, session) {
     }
 
     agreement_card <- if (x$agreement_n == 3) {
-      reliability_card("模型一致性", "green", "3/3方向一致", "Fusion RSF、Clinical Cox、Final multivariable Cox给出相同高/低风险方向。")
+      reliability_card("模型一致性", "green", "3/3方向一致", "三个模型的高低风险分组相同。")
     } else {
-      reliability_card("模型一致性", "yellow", "2/3方向一致", "三个模型存在方向分歧，建议结合完整临床资料和可靠性信息解释。")
+      reliability_card("模型一致性", "yellow", "2/3方向一致", "下方模型对照列出各模型的评分和风险分组。")
     }
 
     stability_card <- if (x$sensitivity$flip_count == 0) {
-      reliability_card("局部稳定性", "green", "轻微扰动下标签稳定", paste0("最大风险百分位变化约 ", sprintf("%.2f", x$sensitivity$max_change), " 个百分点；14次扰动均未翻转标签。"))
+      reliability_card("局部稳定性", "green", "轻微扰动下标签稳定", sprintf("14 次扰动均维持原分组，风险百分位最多变化 %.2f 个百分点。", x$sensitivity$max_change))
     } else {
-      reliability_card("局部稳定性", "yellow", "存在局部敏感性", paste0("14次扰动中 ", x$sensitivity$flip_count, " 次发生风险标签翻转；最大变化约 ", sprintf("%.2f", x$sensitivity$max_change), " 个百分点。"))
+      reliability_card("局部稳定性", "yellow", "存在局部敏感性", sprintf("14 次扰动中 %d 次改变风险分组，风险百分位最多变化 %.2f 个百分点。", x$sensitivity$flip_count, x$sensitivity$max_change))
     }
 
     tagList(
       div(
         class = "result-hero",
-        div(class = "result-eyebrow", paste0("样本编号：", x$sample_id)),
-        div(class = "result-main", paste0("Fusion RSF：", overall$level)),
+        div(class = "result-eyebrow", paste("Fusion RSF", x$sample_id, sep = " · ")),
+        tags$h3(class = "result-main", overall$level),
         div(class = "result-sub", overall$brief),
-        risk_gauge(x$fusion_pct)
+        risk_gauge(x$fusion_pct),
+        div(class = "small-note", sprintf("模型评分 %.3f，按训练集评分中位数分组。", x$fusion_score))
       ),
 
-      div(
-        class = "model-grid three",
-        div(class = "model-card", div(class = "model-name", "Multimodal Fusion RSF · 核心AI"), div(class = "model-judgement", if (x$fusion_high) "高风险倾向" else "低风险倾向"), div(class = "small-note", paste0("风险评分 = ", sprintf("%.3f", x$fusion_score))), risk_gauge(x$fusion_pct)),
-        div(class = "model-card", div(class = "model-name", "Clinical Cox · 临床参照"), div(class = "model-judgement", if (x$clinical_high) "高风险" else "低风险"), div(class = "small-note", paste0("线性预测值 = ", sprintf("%.3f", x$clinical_score))), risk_gauge(x$clinical_pct)),
-        div(class = "model-card", div(class = "model-name", "Final multivariable Cox · 分子参照"), div(class = "model-judgement", if (x$finalcox_high) "高风险" else "低风险"), div(class = "small-note", paste0("Risk Score = ", sprintf("%.3f", x$finalcox_score))), risk_gauge(x$finalcox_pct))
-      ),
-
+      tags$h3(class = "result-section-title", "预测总生存率"),
       div(
         class = "survival-summary",
-        div(class = "surv-mini", div(class = "surv-year", "1年预测生存概率"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_1y))),
-        div(class = "surv-mini", div(class = "surv-year", "3年预测生存概率"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_3y))),
-        div(class = "surv-mini", div(class = "surv-year", "5年预测生存概率"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_5y)))
+        div(class = "surv-mini", div(class = "surv-year", "1 年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_1y))),
+        div(class = "surv-mini", div(class = "surv-year", "3 年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_3y))),
+        div(class = "surv-mini", div(class = "surv-year", "5 年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_5y)))
       ),
 
       div(
@@ -2382,19 +2040,23 @@ server <- function(input, output, session) {
         actionLink("go_validation", "查看外部验证")
       ),
 
-      plotOutput("assessment_survival_plot", height = "280px"),
+      div(class = "result-actions", actionLink("go_report", "查看本次评估报告", class = "btn btn-primary")),
+      plotOutput("assessment_survival_plot", height = "260px"),
 
-      div(class = "section-title", "患者级局部XAI"),
+      tags$h3(class = "result-section-title", "个体特征解释"),
       xai_table_ui(x$xai, n = 3),
       tags$details(class = "csv-help", tags$summary(class = "advanced-summary", "查看其余特征"),
                    xai_table_ui(tail(x$xai, -3))),
-      div(class = "xai-note", "解释方法：保持其余输入不变，将单个特征依次替换为80个固定训练参考病例的真实取值，再观察Fusion RSF风险变化。该结果解释模型局部行为，不代表生物学因果效应，也不是SHAP。"),
+      div(class = "xai-note", xai_method_note),
 
-      div(class = "section-title", style = "margin-top:20px;", "AI可靠性"),
+      tags$h3(class = "result-section-title", "结果可靠性"),
       div(class = "reliability-grid", coverage_card, agreement_card, stability_card),
-      div(class = "xai-note", "局部稳定性采用7基因各自训练IQR的±5%逐一扰动，共14次；它不是95%置信区间或概率置信度。"),
-
-      div(class = "good-strip", strong("下一步："), actionLink("go_report", "生成结构化评估报告"))
+      div(class = "xai-note", "局部稳定性逐个改变七个基因的表达值。每个基因上调、下调各一次，幅度为该基因训练集四分位距的 5%。"),
+      tags$details(
+        class = "csv-help",
+        tags$summary(class = "advanced-summary", "对照三个模型的评分与分组"),
+        comparison_cards(x)
+      )
     )
   })
 
@@ -2424,6 +2086,10 @@ server <- function(input, output, session) {
     )
     abline(v = c(1, 3, 5), lty = 3, col = "#9ba7b2")
     points(c(1, 3, 5), c(x$surv_1y, x$surv_3y, x$surv_5y), pch = 19, cex = 1.15, col = "#102f4f")
+  }, alt = function() {
+    x <- req(prediction())
+    sprintf("模型预测的总生存曲线。1、3、5 年预测生存率分别为 %.1f%%、%.1f%%、%.1f%%。",
+            100 * x$surv_1y, 100 * x$surv_3y, 100 * x$surv_5y)
   })
 
   observeEvent(input$go_report, {
@@ -2448,15 +2114,6 @@ server <- function(input, output, session) {
     section <- function(title, ...) {
       tags$section(class = "report-section", tags$h2(class = "report-section-title", title), ...)
     }
-    model_card <- function(name, score_label, score, pct, high) {
-      div(
-        class = "model-card",
-        div(class = "model-name", name),
-        div(class = "model-judgement", if (high) "高风险方向" else "低风险方向"),
-        div(class = "small-note", sprintf("%s %.3f · 训练集百分位 %.2f", score_label, score, pct)),
-        risk_gauge(pct)
-      )
-    }
     timepoints <- c("1年" = x$surv_1y, "3年" = x$surv_3y, "5年" = x$surv_5y)
 
     tags$article(
@@ -2464,8 +2121,8 @@ server <- function(input, output, session) {
       tags$header(
         class = "report-header",
         div(
-          tags$h1(class = "report-title", "NeuroLLPSAI 多模态AI预后评估报告"),
-          div(class = "small-note", if (isTRUE(x$preview_only)) "报告示例 · 训练参考模式" else "科研与竞赛展示原型")
+          tags$h1(class = "report-title", "神经母细胞瘤预后评估报告"),
+          div(class = "small-note", if (isTRUE(x$preview_only)) "NeuroLLPSAI · 报告示例" else "NeuroLLPSAI")
         ),
         div(
           class = "report-meta",
@@ -2477,13 +2134,21 @@ server <- function(input, output, session) {
         )
       ),
       section(
-        "1. 核心AI风险结论",
+        "风险分层 · Fusion RSF",
         div(class = "result-main", overall$level),
         div(class = "result-sub", overall$brief),
         risk_gauge(x$fusion_pct)
       ),
       section(
-        "2. 多模态输入",
+        "预测总生存率",
+        div(class = "survival-summary", lapply(names(timepoints), function(label) {
+          div(class = "surv-mini", div(class = "surv-year", label),
+              div(class = "surv-value", sprintf("%.1f%%", 100 * timepoints[[label]])))
+        })),
+        div(class = "small-note", external_calibration_note)
+      ),
+      section(
+        "样本输入",
         div(
           class = "multimodal-chip-row",
           span(class = "multimodal-chip", paste0("年龄：", human_feature_value("age_18m", x$clinical$age_18m))),
@@ -2499,30 +2164,14 @@ server <- function(input, output, session) {
         ),
         div(class = "small-note", "表达值保留最多 17 位有效数字，便于按原始精度复算。")
       ),
+      section("三个模型的评分与分组", comparison_cards(x)),
       section(
-        "3. 三模型风险参照",
-        div(
-          class = "model-grid three",
-          model_card("Fusion RSF", "风险评分", x$fusion_score, x$fusion_pct, x$fusion_high),
-          model_card("Clinical Cox", "线性预测值", x$clinical_score, x$clinical_pct, x$clinical_high),
-          model_card("Final multivariable Cox", "风险评分", x$finalcox_score, x$finalcox_pct, x$finalcox_high)
-        )
-      ),
-      section(
-        "4. Fusion RSF预测生存概率",
-        div(class = "survival-summary", lapply(names(timepoints), function(label) {
-          div(class = "surv-mini", div(class = "surv-year", label),
-              div(class = "surv-value", sprintf("%.1f%%", 100 * timepoints[[label]])))
-        })),
-        div(class = "small-note", external_calibration_note)
-      ),
-      section(
-        "5. 患者级局部XAI",
+        "个体特征解释",
         xai_table_ui(x$xai),
-        div(class = "small-note", "局部扰动解释用于描述模型行为，不代表因果效应。")
+        div(class = "small-note", xai_method_note)
       ),
       section(
-        "6. AI可靠性",
+        "结果可靠性",
         tags$ul(
           tags$li(paste0("数据覆盖：", coverage_text)),
           tags$li(paste0("模型一致性：", x$agreement_n, "/3方向一致")),
@@ -2531,12 +2180,9 @@ server <- function(input, output, session) {
             x$sensitivity$max_change, x$sensitivity$flip_count, x$sensitivity$perturbation_count
           ))
         ),
-        div(class = "small-note", "这些指标描述模型可靠性线索，不表示概率置信度或统计学95%置信区间。")
+        div(class = "small-note", "逐个基因按训练集四分位距的 5% 上调和下调，共 14 次扰动。")
       ),
-      section(
-        "7. 使用边界",
-        div(class = "small-note", "本报告用于科研与竞赛展示，不用于临床诊断、治疗决策或个体化医疗建议。Fusion RSF 已完成独立外部验证，跨平台稳健性扩展使用辅助模型。后续需要多中心验证、跨平台标准化及校准与前瞻性研究。")
-      )
+      tags$footer(class = "report-scope", research_scope)
     )
   }
 
@@ -2544,8 +2190,8 @@ server <- function(input, output, session) {
     if (is.null(displayed_prediction())) return(NULL)
     div(
       class = "report-actions no-print",
-      actionButton("print_report", "打印 / 保存为PDF", onclick = "window.print();"),
-      downloadButton("download_report", "下载HTML评估报告")
+      actionButton("print_report", "打印或保存 PDF", onclick = "window.print();"),
+      downloadButton("download_report", "下载 HTML 报告")
     )
   })
 
@@ -2555,7 +2201,7 @@ server <- function(input, output, session) {
       return(div(
         class = "card",
         div(class = "section-title", "尚未生成评估报告"),
-        div(class = "section-sub", "请确认当前样本的输入，在智能评估页面运行后查看报告。"),
+        div(class = "section-sub", "运行一次评估后，即可在此查看和导出报告。"),
         actionLink("back_assess", "前往智能评估")
       ))
     }
@@ -2589,7 +2235,7 @@ server <- function(input, output, session) {
         tags$head(
           tags$meta(charset = "utf-8"),
           tags$meta(name = "viewport", content = "width=device-width, initial-scale=1"),
-          tags$title("NeuroLLPSAI 多模态AI预后评估报告"),
+          tags$title("NeuroLLPSAI · 神经母细胞瘤预后评估报告"),
           tags$style(HTML(css_text)),
           tags$style(HTML(offline_style))
         ),
