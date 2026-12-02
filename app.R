@@ -1,5 +1,5 @@
 # ============================================================
-# NeuroLLPSAI V4.6 多模态AI竞赛原型 · 示例切换彻底防闪烁
+# NeuroLLPSAI V4.6.1 多模态AI竞赛原型
 # 场景：临床科研 / 转化研究 / 分子检测结果辅助解释
 # 工作流：多模态输入 -> 数据质控 -> Fusion RSF -> 患者级XAI -> 可靠性 -> 报告
 # 仅用于科研与竞赛展示，不用于临床诊疗决策
@@ -39,6 +39,8 @@ xai_ref <- readRDS(asset_files[["xai_reference"]])
 final_cox_asset <- readRDS(asset_files[["final_cox"]])
 reliability_rules <- readRDS(asset_files[["reliability_rules"]])
 model_registry <- readRDS(asset_files[["model_registry"]])
+app_version <- "V4.6.1"
+model_version <- paste("Fusion RSF", model_registry$version_date)
 
 genes <- as.character(xai_ref$genes)
 feature_names <- as.character(xai_ref$features)
@@ -86,6 +88,12 @@ xai_reference_idx <- if (nrow(train_x) <= 80) {
 train_demo_pred <- as.numeric(predict(fusion_model, newdata = train_x)$predicted)
 demo_low_row <- train_x[which.min(train_demo_pred), , drop = FALSE]
 demo_high_row <- train_x[which.max(train_demo_pred), , drop = FALSE]
+demo_boundary_row <- data.frame(
+  age_18m = 0L, mycn_status = 0L, inss_stage = "4S",
+  ABLIM3 = 10.2525, NRCAM = 10.354374999999999, MAP1LC3A = 10.1540625,
+  NTRK1 = 11.9921875, CHD5 = 8.4506250000000005, ALDOC = 10.03875,
+  CHEK1 = 10.206250000000001
+)
 
 # ------------------------------------------------------------
 # 2. 已锁定验证证据（比赛展示用，不用于在线重新拟合）
@@ -108,27 +116,19 @@ external_perf <- data.frame(
   stringsAsFactors = FALSE
 )
 
-reliability_summary <- list(
-  agreement_3of3 = 170L,
-  agreement_2of3 = 77L,
-  coverage_good = 217L,
-  coverage_edge = 24L,
-  coverage_outside = 6L,
-  stable = 238L,
-  flip = 9L,
-  validation_n = 247L
-)
+internal_reliability <- reliability_rules$validation_summary
 
-# V4.2：新增锁定外部证据，仅用于展示，不参与在线推理或重新拟合
+# 外部评估证据仅用于展示。配对区间和一年事件数来自复赛审计复算。
+external_fusion <- external_perf[external_perf$Model == "Fusion RSF", ]
+external_clinical <- external_perf[external_perf$Model == "Clinical Cox", ]
 external_uncertainty <- list(
-  cindex = 0.819,
   cindex_low = 0.766,
   cindex_high = 0.869,
-  auc_1y = 0.789,
-  auc_3y = 0.843,
-  auc_5y = 0.847,
+  paired_low = -0.0236664075776606,
+  paired_high = 0.0701690245322448,
   n = 222L,
-  events = 42L
+  events = 42L,
+  events_1y = 3L
 )
 
 external_reliability_summary <- list(
@@ -139,7 +139,7 @@ external_reliability_summary <- list(
   coverage_outside = 4L,
   stable = 211L,
   flip = 11L,
-  validation_n = 222L
+  validation_n = external_uncertainty$n
 )
 
 external_prediction_error <- list(
@@ -162,6 +162,24 @@ crossplatform_evidence <- list(
   rank_rsf_cindex_affy = 0.738,
   clinical_cindex_all = 0.810
 )
+
+external_cindex_ci <- sprintf("%.3f–%.3f", external_uncertainty$cindex_low, external_uncertainty$cindex_high)
+external_calibration_note <- sprintf(
+  "外部队列 1 年内记录 %d 个死亡事件。模型对绝对风险有高估倾向，尤其是 1 年时点。请结合分位和可靠性提示解读。",
+  external_uncertainty$events_1y
+)
+
+reliability_percent <- function(n, total) sprintf("%.2f%%", 100 * n / total)
+
+reliability_comparison <- function(label, description, internal, external) {
+  i <- internal_reliability$internal_validation_n
+  e <- external_reliability_summary$validation_n
+  reliability_card(
+    label, "green",
+    paste(reliability_percent(internal, i), "→", reliability_percent(external, e)),
+    sprintf("%s：内部%d/%d，外部%d/%d。", description, internal, i, external, e)
+  )
+}
 
 if (!is.null(fusion_model$importance)) {
   vimp <- data.frame(
@@ -218,13 +236,6 @@ percentile_of <- function(x, reference) {
   100 * mean(reference <= x, na.rm = TRUE)
 }
 
-safe_html <- function(x) {
-  x <- gsub("&", "&amp;", x, fixed = TRUE)
-  x <- gsub("<", "&lt;", x, fixed = TRUE)
-  x <- gsub(">", "&gt;", x, fixed = TRUE)
-  x
-}
-
 human_feature_value <- function(feature, value) {
   if (feature == "age_18m") {
     return(ifelse(as.integer(value) == 1, "≥18月", "<18月"))
@@ -275,20 +286,13 @@ extract_survival <- function(pred_obj, target_days) {
   )
 }
 
-build_qc <- function(values, clinical, source_name = "当前输入") {
-  if (is.null(values)) {
-    return(NULL)
-  }
-
-  values <- as.numeric(values)
-  names(values) <- genes
-
-  gene_complete <- length(values) == length(genes) && all(genes %in% names(values))
-  clinical_ok <- !is.null(clinical) &&
-    clinical$age_18m %in% c(0L, 1L) &&
-    clinical$mycn_status %in% c(0L, 1L) &&
-    as.character(clinical$inss_stage) %in% inss_levels
-  finite_ok <- all(is.finite(values))
+build_qc <- function(values, clinical) {
+  gene_complete <- !is.null(values) && all(genes %in% names(values))
+  clinical_ok <- isTRUE(clinical$age_18m %in% c(0L, 1L)) &&
+    isTRUE(clinical$mycn_status %in% c(0L, 1L)) &&
+    isTRUE(clinical$inss_stage %in% inss_levels)
+  invalid_genes <- if (gene_complete) genes[!is.finite(values[genes])] else genes
+  finite_ok <- gene_complete && length(invalid_genes) == 0L
 
   outside_minmax <- if (finite_ok) {
     genes[values < gene_min[genes] | values > gene_max[genes]]
@@ -313,16 +317,14 @@ build_qc <- function(values, clinical, source_name = "当前输入") {
   }
 
   list(
-    source = source_name,
     gene_complete = gene_complete,
     clinical_ok = clinical_ok,
     complete_ok = gene_complete && clinical_ok,
     finite_ok = finite_ok,
+    invalid_genes = invalid_genes,
     outside_minmax = outside_minmax,
     outside_1_99 = outside_1_99,
-    coverage_status = coverage_status,
-    file_error = FALSE,
-    message = NULL
+    coverage_status = coverage_status
   )
 }
 
@@ -853,26 +855,56 @@ body{
 }
 .mode-tabs{
   display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:10px;
-  margin-bottom:16px;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px;
+  margin:8px 0 10px;
 }
-.mode-tabs .btn,
-.mode-tabs .shiny-download-link{
+.mode-tabs .btn{
   width:100%;
   min-width:0;
   min-height:40px;
   white-space:normal;
-  overflow:visible;
-  text-overflow:clip;
   line-height:1.25;
-  cursor:pointer;
 }
-.mode-tabs .shiny-download-link{
-  grid-column:1 / -1;
+.csv-downloads{
   display:flex;
   align-items:center;
-  justify-content:center;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-bottom:10px;
+}
+.csv-downloads .btn{
+  white-space:normal;
+  min-height:36px;
+  text-align:left;
+}
+.csv-help{
+  margin-top:10px;
+}
+.assessment-result{
+  scroll-margin-top:16px;
+}
+.assessment-result:focus-visible{
+  outline:2px solid #1e638f;
+  outline-offset:2px;
+}
+#mobile_result_jump:not(:empty){
+  margin-bottom:12px;
+}
+@media(max-width:767px){
+  #mobile_result_jump:not(:empty){
+    position:fixed;
+    right:max(14px,env(safe-area-inset-right));
+    bottom:max(14px,env(safe-area-inset-bottom));
+    z-index:10;
+    margin:0;
+    box-shadow:0 3px 15px rgba(16,47,79,.24);
+    border-radius:6px;
+  }
+  #mobile_result_jump .btn{
+    min-height:44px;
+    padding:11px 14px;
+  }
 }
 .mode-btn{
   padding:13px 12px;
@@ -1411,10 +1443,15 @@ details[open] > .advanced-summary::after{
   .report-meta{text-align:left;margin-top:9px;}
 }
 @media print{
-  .navbar,.report-actions,.shiny-notification,.no-print{display:none !important;}
+  .navbar,.report-actions,.shiny-notification,.no-print,.site-footer{display:none !important;}
   body{background:white;}
   .container-fluid{max-width:none;}
   .report-shell{box-shadow:none;border:none;}
+  .report-section-title{break-after:avoid-page;page-break-after:avoid;}
+  .report-header,.report-section:last-child,.model-card,.surv-mini,.data-table tr{
+    break-inside:avoid-page;
+    page-break-inside:avoid;
+  }
 }
 "
 
@@ -1457,6 +1494,30 @@ css_text <- paste0(css_text, "
 .validation-step-core strong{color:#155b86;}
 .validation-step-extension{background:#fbfcfd;border:1px dashed #9aaab7;}
 .validation-step-extension strong{color:#556979;}
+.validation-comparison{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  margin:12px 0;
+}
+.validation-comparison > div{
+  padding:10px 12px;
+  border:1px solid #dfe8ef;
+  border-radius:10px;
+  background:#fff;
+  font-size:12px;
+}
+.validation-comparison strong{
+  display:block;
+  font-size:20px;
+  color:#1e638f;
+}
+.validation-details{
+  margin-top:16px;
+}
+.validation-details-body{
+  margin-top:14px;
+}
 .evidence-note{margin-top:10px;padding:12px 14px;border-radius:11px;background:#f7fafc;border:1px solid #e4ebf1;font-size:12px;line-height:1.65;color:#5b6e7e;}
 .evidence-line + .evidence-line{margin-top:4px;}
 .evidence-line strong{color:#274f6c;}
@@ -1486,19 +1547,8 @@ ui <- navbarPage(
   title = "NeuroLLPSAI",
   id = "tabs",
   header = tags$head(
-    tags$style(HTML("#use_manual{display:none !important;}")),
-    tags$script(HTML("
-      // AUTO_MANUAL_SYNC_V41
-      $(document).on('change', 'input[id^=\"manual_\"]', function(){
-        var sid = $('#sample_id').val() || '';
-        if (/^(TRAIN-REF-|NB-DEMO-)/.test(sid)) {
-          $('#sample_id').val('MANUAL-INPUT').trigger('change');
-        }
-        Shiny.setInputValue('use_manual', Date.now(), {priority:'event'});
-      });
-    ")),
-
     tags$style(HTML(css_text)),
+    tags$script(src = "case-controls.js"),
     tags$script(HTML("
       $(document).on('click', '.navbar-brand', function(e){
         e.preventDefault();
@@ -1540,17 +1590,21 @@ ui <- navbarPage(
 
       div(
         class = "metric-row",
-        metric_card("0.819", "独立外部 C-index", "E-MTAB-8248 n=222 · Bootstrap 95%CI 0.766–0.869"),
-        metric_card("0.843 / 0.847", "外部 3年 / 5年 AUC", "1年AUC 0.789"),
-        metric_card("0.0929", "外部综合预测误差", "IBS 0.0929 · 越低越好"),
-        metric_card("95.05%", "外部局部稳定", "211/222病例在14次轻微扰动下无标签翻转")
+        metric_card(sprintf("%.3f", external_fusion$C_index), "独立外部 C-index",
+                    sprintf("E-MTAB-8248 n=%d · Bootstrap 95%% CI %s", external_uncertainty$n, external_cindex_ci)),
+        metric_card(sprintf("%.3f / %.3f", external_fusion$AUC_3y, external_fusion$AUC_5y), "外部 3年 / 5年 AUC",
+                    sprintf("1年 AUC %.3f", external_fusion$AUC_1y)),
+        metric_card(sprintf("%.4f", external_prediction_error$ibs_1to5y), "外部预测误差", "1–5年 IBS · 越低越好"),
+        metric_card(reliability_percent(external_reliability_summary$stable, external_uncertainty$n), "外部局部稳定",
+                    sprintf("%d/%d 例在14次轻微扰动下无标签翻转", external_reliability_summary$stable, external_uncertainty$n))
       ),
       div(
         class = "evidence-note",
         div(
           class = "evidence-line",
           strong("独立外部验证："),
-          "E-MTAB-8248完整病例 n=222，Fusion RSF C-index 0.819（Bootstrap 95%CI 0.766–0.869）。"
+          sprintf("E-MTAB-8248 完整病例 %d 例，Fusion RSF C-index %.3f（Bootstrap 95%% CI %s）。",
+                  external_uncertainty$n, external_fusion$C_index, external_cindex_ci)
         ),
         div(
           class = "evidence-line",
@@ -1637,21 +1691,21 @@ ui <- navbarPage(
       fluidRow(
         column(
           width = 5,
+          uiOutput("mobile_result_jump", class = "no-print"),
           div(
             class = "card",
-            div(class = "section-title", "01 · 多模态数据输入"),
+            tags$h2(class = "section-title", "多模态数据输入"),
             div(
               class = "info-strip",
-              "模型真实输入为年龄分层、MYCN、INSS和7基因标准化表达。CSV只承载7基因表达，临床变量在下方单独选择。"
+              "载入示例可直接查看结果。评估新样本时，请提供七基因表达并选择三项临床资料。"
             ),
-            br(),
-
             div(
               class = "mode-tabs",
-              actionButton("demo_low", "低风险交互示例"),
-              actionButton("demo_high", "高风险交互示例"),
-              downloadButton("download_template", "下载7基因CSV模板")
+              actionButton("demo_low", "低风险示例"),
+              actionButton("demo_high", "高风险示例"),
+              actionButton("demo_boundary", "临界示例", title = "合成样本，用于展示模型分歧和扰动翻转")
             ),
+            tags$p(class = "small-note", "临界示例为合成样本，用来观察模型分歧和扰动翻转。"),
 
             div(class = "input-group-title", "临床与MYCN输入"),
             div(
@@ -1660,21 +1714,22 @@ ui <- navbarPage(
                 "age_group",
                 "诊断年龄分层",
                 choices = c("<18月" = "0", "≥18月" = "1"),
-                selected = "0",
+                selected = character(0),
                 inline = TRUE
               ),
               radioButtons(
                 "mycn_status",
                 "MYCN状态",
                 choices = c("未扩增" = "0", "扩增" = "1"),
-                selected = "0",
+                selected = character(0),
                 inline = TRUE
               ),
               selectInput(
                 "inss_stage",
                 "INSS分期",
-                choices = inss_levels,
-                selected = "1"
+                choices = c("请选择 INSS 分期" = "", inss_levels),
+                selected = "",
+                selectize = FALSE
               )
             ),
 
@@ -1683,36 +1738,56 @@ ui <- navbarPage(
               class = "upload-zone",
               fileInput(
                 "csv_file",
-                "上传7基因标准化表达CSV",
+                "上传七基因表达 CSV",
                 accept = c(".csv", "text/csv"),
                 buttonLabel = "选择文件",
                 placeholder = "未选择文件"
               ),
               textInput(
                 "sample_id",
-                "样本编号（可匿名）",
-                value = "NB-DEMO-001",
+                "样本编号（请用匿名编号）",
+                value = "",
                 placeholder = "例如 NB-001"
               ),
               div(
-                class = "small-note",
-                "CSV至少包含 Gene 和 Expression 两列；Expression需与训练数据处于可比的标准化表达尺度。"
+                class = "csv-downloads",
+                downloadButton("download_template", "空白 CSV 模板"),
+                downloadButton("download_example", "高风险示例 CSV")
+              ),
+              tags$details(
+                class = "csv-help",
+                tags$summary(class = "advanced-summary", "CSV 格式、表达尺度与精度"),
+                tags$p(class = "small-note", "模板中每个基因占一行，保留 Gene 和 Expression 两列。临床资料分别在上方填写。"),
+                tags$p(class = "small-note", "训练使用 GSE49710 的已处理微阵列表达。请使用与训练数据可比的处理后表达值。服务器按原值计算，原始测序计数、TPM 和 qPCR Ct 需先另行建立并验证平台映射。"),
+                tags$p(class = "small-note", "示例 CSV 保留原值（最多 17 位有效数字）。请原样上传，按下列条件选择年龄、MYCN 和 INSS。用报告中舍入后的表达值重算，预测可能变化。"),
+                tags$ul(
+                  class = "small-note list-unstyled",
+                  tags$li("低风险 · <18 月、未扩增、1 期"),
+                  tags$li("高风险 · ≥18 月、扩增、3 期"),
+                  tags$li("临界 · <18 月、未扩增、4S 期")
+                ),
+                div(
+                  class = "csv-downloads",
+                  downloadButton("download_example_low", "低风险示例 CSV"),
+                  downloadButton("download_example_boundary", "临界示例 CSV")
+                )
               )
             ),
 
-            br(),
             tags$details(
               class = "advanced-panel",
-              tags$summary(class = "advanced-summary", "高级模式：手动输入7基因表达值（修改后自动采用）"),
-              br(),
-              uiOutput("manual_inputs"),
-              actionButton("use_manual", "使用手动输入", width = "100%")
+              tags$summary(class = "advanced-summary", "手动编辑七基因表达"),
+              tags$p(class = "small-note", "编辑后请核对质控区，再运行评估。"),
+              div(
+                id = "manual_inputs",
+                lapply(genes, function(g) numericInput(paste0("manual_", g), g, value = "", step = "any"))
+              )
             )
           ),
 
           div(
             class = "card",
-            div(class = "section-title", "02 · 数据质控"),
+            tags$h2(class = "section-title", "数据质控"),
             uiOutput("qc_summary"),
             uiOutput("input_preview"),
             br(),
@@ -1728,8 +1803,10 @@ ui <- navbarPage(
         column(
           width = 7,
           div(
-            class = "card",
-            div(class = "section-title", "03 · AI推理、XAI与可靠性"),
+            class = "card assessment-result",
+            id = "assessment_results",
+            tabindex = "-1",
+            tags$h2(class = "section-title", "预测、解释与可靠性"),
             uiOutput("no_prediction_hint"),
             uiOutput("prediction_area")
           )
@@ -1742,11 +1819,7 @@ ui <- navbarPage(
   tabPanel(
     "评估报告",
     fluidPage(
-      div(
-        class = "report-actions no-print",
-        actionButton("print_report", "打印 / 保存为PDF", onclick = "window.print();"),
-        downloadButton("download_report", "下载HTML评估报告")
-      ),
+      uiOutput("report_actions", class = "no-print"),
       uiOutput("report_ui")
     )
   ),
@@ -1756,46 +1829,42 @@ ui <- navbarPage(
     "验证与应用",
     fluidPage(
       div(
-        class = "maturity-strip",
-        div(class = "maturity-label", "当前阶段"),
-        div(
-          class = "maturity-text",
-          strong("云端可交互科研应用原型。"),
-          " 已实现标准化临床—分子输入、自动质控、多模态Fusion RSF推理、患者级XAI、三维AI可靠性提示和结构化报告输出；当前用于科研与场景验证。"
-        )
-      ),
-
-      div(
+        id = "external_validation_summary",
         class = "validation-hero",
-        div(class = "validation-hero-title", "锁定AI证据链 · 从内部验证到跨平台稳健性"),
+        tags$h2(class = "section-title", "独立外部验证"),
+        div(class = "validation-hero-text", sprintf("E-MTAB-8248，%d 例完整病例，%d 个死亡事件。", external_uncertainty$n, external_uncertainty$events)),
         div(
-          class = "validation-hero-text",
-          "所有核心模型均在预定义训练集上锁定。E-MTAB-8248仅用于独立外部评价；Bootstrap只对固定预测进行重采样，不重新训练模型。跨平台417例采用预定义rank-based辅助模型，仅用于迁移性与稳健性扩展，不用于证明优于临床基线，也不替代核心Fusion RSF。"
+          class = "validation-comparison",
+          div("Fusion RSF C-index", strong(sprintf("%.3f", external_fusion$C_index))),
+          div("临床 Cox C-index", strong(sprintf("%.3f", external_clinical$C_index)))
         ),
         div(
-          class = "validation-chain",
-          div(class = "validation-step", strong("246"), span("GSE49710\n预定义训练")),
-          div(class = "validation-step", strong("247"), span("GSE49710\n内部验证")),
-          div(class = "validation-step validation-step-core", strong("222"), span("E-MTAB-8248\n独立外部验证")),
-          div(class = "validation-step validation-step-extension", strong("417"), span("Agilent + Affymetrix\n跨平台稳健性扩展"))
+          class = "validation-hero-text",
+          tags$p(sprintf("复赛审计复算的配对差值为 %+.3f，95%% 区间 %+.3f 至 %+.3f。",
+                         external_fusion$C_index - external_clinical$C_index,
+                         external_uncertainty$paired_low, external_uncertainty$paired_high)),
+          sprintf("Fusion RSF 的 1 / 3 / 5 年 AUC 为 %.3f / %.3f / %.3f。", external_fusion$AUC_1y, external_fusion$AUC_3y, external_fusion$AUC_5y)
+        ),
+        div(
+          class = "calibration-note",
+          external_calibration_note
         )
       ),
 
-      div(
-        class = "evidence-grid",
-        div(class = "evidence-card", div(class = "evidence-number", "0.819"), div(class = "evidence-label", "外部C-index · 95%CI 0.766–0.869")),
-        div(class = "evidence-card", div(class = "evidence-number", "0.843 / 0.847"), div(class = "evidence-label", "外部3年 / 5年AUC")),
-        div(class = "evidence-card", div(class = "evidence-number", "0.0929"), div(class = "evidence-label", "外部综合预测误差 · IBS（越低越好）")),
-        div(class = "evidence-card", div(class = "evidence-number", "95.05%"), div(class = "evidence-label", "外部局部扰动无标签翻转"))
-      ),
-
-      div(
-        class = "calibration-note",
-        strong("概率解释边界："),
-        "外部校准显示Fusion RSF总体存在一定风险高估倾向，尤其1年时间窗。因此1/3/5年生存概率为研究级模型估计值，而非临床确定性概率；应结合风险百分位、数据覆盖、模型一致性和局部稳定性共同解读。"
-      ),
-
-      br(),
+      tags$details(
+        id = "validation_details",
+        class = "validation-details",
+        tags$summary(class = "advanced-summary", "查看完整验证指标与研究方法"),
+        div(
+          class = "validation-details-body",
+          div(
+            class = "validation-chain",
+            div(class = "validation-step", strong("246"), span("GSE49710\n预定义训练")),
+            div(class = "validation-step", strong("247"), span("GSE49710\n内部验证")),
+            div(class = "validation-step validation-step-core", strong(external_uncertainty$n), span("E-MTAB-8248\n独立外部验证")),
+            div(class = "validation-step validation-step-extension", strong("417"), span("Agilent + Affymetrix\n跨平台稳健性扩展"))
+          )
+        ),
 
       div(
         class = "three-grid",
@@ -1850,8 +1919,8 @@ ui <- navbarPage(
 
       div(
         class = "evidence-grid",
-        div(class = "evidence-card", div(class = "evidence-number", "155 / 222"), div(class = "evidence-label", "外部3/3模型方向一致")),
-        div(class = "evidence-card", div(class = "evidence-number", "196 / 222"), div(class = "evidence-label", "外部训练分布覆盖良好")),
+        div(class = "evidence-card", div(class = "evidence-number", sprintf("%d / %d", external_reliability_summary$agreement_3of3, external_uncertainty$n)), div(class = "evidence-label", "外部3/3模型方向一致")),
+        div(class = "evidence-card", div(class = "evidence-number", sprintf("%d / %d", external_reliability_summary$coverage_good, external_uncertainty$n)), div(class = "evidence-label", "外部训练分布覆盖良好")),
         div(class = "evidence-card", div(class = "evidence-number", "0.914"), div(class = "evidence-label", "364例同患者跨技术7基因Spearman中位数")),
         div(class = "evidence-card", div(class = "evidence-number", "286 + 131"), div(class = "evidence-label", "Agilent / Affymetrix非重叠扩展病例"))
       ),
@@ -1885,8 +1954,8 @@ ui <- navbarPage(
           div(
             class = "card",
             div(class = "section-title", "Bootstrap不确定性 + 预测误差"),
-            div(class = "pair-row", div(class = "pair-time", "C-index"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong("0.819")), div(class = "pair-chip", "95%CI", strong("0.766–0.869")))),
-            div(class = "pair-row", div(class = "pair-time", "1–5年IBS"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong("0.0929")), div(class = "pair-chip", "Clinical Cox", strong("0.1022")))),
+            div(class = "pair-row", div(class = "pair-time", "C-index"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.3f", external_fusion$C_index))), div(class = "pair-chip", "95%CI", strong(external_cindex_ci)))),
+            div(class = "pair-row", div(class = "pair-time", "1–5年IBS"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.4f", external_prediction_error$ibs_1to5y))), div(class = "pair-chip", "Clinical Cox", strong(sprintf("%.4f", external_prediction_error$clinical_ibs))))),
             div(class = "small-note", "配对Bootstrap基于固定外部预测重采样，不重新训练或调参。Fusion相较Clinical Cox的指标差值CI均跨0，因此仅表述数值提升；IBS越低越好。")
           )
         ),
@@ -1925,9 +1994,12 @@ ui <- navbarPage(
             class = "card",
             div(class = "section-title", "AI可靠性审计：内部247 + 外部222"),
             div(class = "reliability-grid",
-                reliability_card("模型一致性", "green", "68.83% → 69.82%", "3/3方向一致：内部170/247；外部155/222。"),
-                reliability_card("训练分布覆盖", "green", "87.85% → 88.29%", "覆盖良好：内部217/247；外部196/222。"),
-                reliability_card("局部稳定性", "green", "96.36% → 95.05%", "14次轻微扰动无标签翻转：内部238/247；外部211/222。"))
+                reliability_comparison("模型一致性", "3/3方向一致",
+                                       internal_reliability$model_agreement_3of3, external_reliability_summary$agreement_3of3),
+                reliability_comparison("训练分布覆盖", "覆盖良好",
+                                       internal_reliability$coverage_good, external_reliability_summary$coverage_good),
+                reliability_comparison("局部稳定性", "14次轻微扰动无标签翻转",
+                                       internal_reliability$local_label_stable, external_reliability_summary$stable))
           )
         )
       ),
@@ -1961,6 +2033,7 @@ ui <- navbarPage(
           )
         )
       )
+      )
     )
   )
 )
@@ -1974,440 +2047,267 @@ server <- function(input, output, session) {
     updateNavbarPage(session, "tabs", selected = "首页")
   }, ignoreInit = TRUE)
 
-  current_values <- reactiveVal(NULL)
-  current_clinical <- reactiveVal(list(age_18m = 0L, mycn_status = 0L, inss_stage = "1"))
-  current_source <- reactiveVal("尚未选择分子数据")
-  current_qc <- reactiveVal(NULL)
+  empty_clinical <- list(age_18m = NA_integer_, mycn_status = NA_integer_, inss_stage = "")
+  empty_case <- list(
+    values = NULL, clinical = empty_clinical, sample_id = "",
+    source = "尚未选择分子数据", file_error = NULL, upload = NULL
+  )
+  draft <- reactiveVal(empty_case)
   prediction <- reactiveVal(NULL)
-  last_run_time <- reactiveVal(NULL)
+  report_preview <- reactiveVal(NULL)
 
-  qc_step <- reactiveVal(0)
-  qc_running <- reactiveVal(FALSE)
-  auto_predict_after_qc <- reactiveVal(FALSE)
-
-  # V4.6：记录由服务器示例按钮发起的临床输入同步目标。
-  # updateRadioButtons/updateSelectInput会在“下一次浏览器回传”再次触发observer，
-  # freezeReactiveValue只能保护当前flush，无法阻止这个后续回传。
-  # 因此需要跨flush显式识别并吞掉程序化更新。
-  programmatic_clinical_target <- reactiveVal(NULL)
-
-  qc_timer <- reactiveTimer(420, session = session)
-
-  observe({
-    qc_timer()
-    if (!isTRUE(qc_running())) return()
-
-    next_step <- qc_step() + 1
-    qc_step(next_step)
-
-    if (next_step >= 4) {
-      qc_running(FALSE)
-      qc <- current_qc()
-      vals <- current_values()
-      clin <- current_clinical()
-
-      if (
-        isTRUE(auto_predict_after_qc()) &&
-        !is.null(qc) &&
-        !is.null(vals) &&
-        isTRUE(qc$complete_ok) &&
-        isTRUE(qc$finite_ok)
-      ) {
-        showNotification("质控完成，正在运行多模态AI与局部解释……", duration = 2)
-        prediction(calc_prediction(vals, clin))
-        last_run_time(Sys.time())
-        showNotification("Fusion RSF、XAI与可靠性分析已完成。")
-      }
-
-      auto_predict_after_qc(FALSE)
-    }
+  displayed_prediction <- reactive({
+    current <- prediction()
+    if (is.null(current)) report_preview() else current
   })
 
   observeEvent(input$go_assess, {
     updateNavbarPage(session, "tabs", selected = "智能评估")
   })
 
-  observeEvent(input$go_report_demo, {
-    set_case(
-      demo_low_row,
-      "锁定训练数据：低风险参考模式",
-      "TRAIN-REF-LOW"
+  replace_draft <- function(case) {
+    draft(case)
+    prediction(NULL)
+    report_preview(NULL)
+  }
+
+  expression_values <- function(row) {
+    setNames(as.numeric(unlist(row[1, genes, drop = FALSE], use.names = FALSE)), genes)
+  }
+
+  new_example <- function(name) {
+    row <- switch(name, low = demo_low_row, high = demo_high_row, boundary = demo_boundary_row)
+    list(
+      values = expression_values(row),
+      clinical = list(
+        age_18m = row$age_18m[[1]],
+        mycn_status = row$mycn_status[[1]],
+        inss_stage = as.character(row$inss_stage[[1]])
+      ),
+      sample_id = switch(name, low = "TRAIN-REF-LOW", high = "TRAIN-REF-HIGH", boundary = "SYNTHETIC-BOUNDARY"),
+      source = switch(name,
+        low = "锁定训练数据：低风险参考模式",
+        high = "锁定训练数据：高风险参考模式",
+        boundary = "合成演示数据：临界模式"
+      ),
+      file_error = NULL, upload = NULL
     )
-    updateNavbarPage(session, "tabs", selected = "评估报告")
-  })
+  }
 
-  observeEvent(
-    list(input$age_group, input$mycn_status, input$inss_stage),
-    {
-      clin <- list(
-        age_18m = as.integer(input$age_group),
-        mycn_status = as.integer(input$mycn_status),
-        inss_stage = as.character(input$inss_stage)
-      )
-
-      # V4.6关键修复：
-      # 如果这次变化来自“低/高风险交互示例”的服务器程序化同步，
-      # 只等待三个临床控件全部同步到目标值，不启动QC、不清空prediction。
-      target <- programmatic_clinical_target()
-      if (!is.null(target)) {
-        same_as_target <- (
-          identical(as.integer(clin$age_18m), as.integer(target$age_18m)) &&
-          identical(as.integer(clin$mycn_status), as.integer(target$mycn_status)) &&
-          identical(as.character(clin$inss_stage), as.character(target$inss_stage))
-        )
-
-        if (isTRUE(same_as_target)) {
-          programmatic_clinical_target(NULL)
-        }
-
-        return()
-      }
-
-      # 真正由用户手动改变临床变量时，仍按原逻辑重新质控并等待重新推理。
-      current_clinical(clin)
-
-      vals <- current_values()
-      if (!is.null(vals)) {
-        current_qc(build_qc(vals, clin, current_source()))
-        qc_step(0)
-        qc_running(TRUE)
-        prediction(NULL)
-      }
-    },
-    ignoreInit = TRUE
-  )
-
-  output$manual_inputs <- renderUI({
-    tagList(
-      lapply(
-        genes,
-        function(g) {
-          numericInput(
-            paste0("manual_", g),
-            paste0(g, "（训练范围 ", round(gene_min[g], 2), "–", round(gene_max[g], 2), "）"),
-            value = round(as.numeric(demo_low_row[[g]][1]), 5),
-            step = 0.001
-          )
-        }
-      )
+  sync_controls <- function(case, revision, clear_file = FALSE, expression_only = FALSE) {
+    clin <- case$clinical
+    values <- if (is.null(case$values)) rep(NA_real_, length(genes)) else case$values[genes]
+    fields <- ifelse(is.finite(values), sprintf("%.17g", values), "")
+    message <- list(
+      revision = revision,
+      clear_file = clear_file,
+      genes = as.list(setNames(fields, genes))
     )
+    if (!expression_only) {
+      message$age_group <- if (is.na(clin$age_18m)) "" else as.character(clin$age_18m)
+      message$mycn_status <- if (is.na(clin$mycn_status)) "" else as.character(clin$mycn_status)
+      message$inss_stage <- clin$inss_stage
+      message$sample_id <- case$sample_id
+    }
+    session$sendCustomMessage("neuro-case-controls", message)
+  }
+
+  make_snapshot <- function(case, preview_only = FALSE) {
+    result <- tryCatch(
+      calc_prediction(case$values, case$clinical),
+      error = function(e) {
+        warning(conditionMessage(e), call. = FALSE)
+        showNotification("模型运行失败，请重试或查看输入。", type = "error")
+        NULL
+      }
+    )
+    if (is.null(result)) return(NULL)
+
+    result$sample_id <- case$sample_id
+    result$source <- case$source
+    result$generated_at <- Sys.time()
+    result$model_version <- model_version
+    result$app_version <- app_version
+    result$preview_only <- preview_only
+    result
+  }
+
+  edit_case <- function(field, value) {
+    case <- draft()
+    if (identical(field, "sample_id")) {
+      case$sample_id <- trimws(value)
+    } else if (identical(field, "age_group")) {
+      case$clinical$age_18m <- if (value %in% c("0", "1")) as.integer(value) else NA_integer_
+    } else if (identical(field, "mycn_status")) {
+      case$clinical$mycn_status <- if (value %in% c("0", "1")) as.integer(value) else NA_integer_
+    } else if (identical(field, "inss_stage")) {
+      case$clinical$inss_stage <- if (value %in% inss_levels) value else ""
+    } else if (field %in% paste0("manual_", genes)) {
+      gene <- sub("^manual_", "", field)
+      if (is.null(case$values)) case$values <- setNames(rep(NA_real_, length(genes)), genes)
+      case$values[gene] <- suppressWarnings(as.numeric(value))
+      case$source <- "手动输入"
+      case$file_error <- NULL
+      case["upload"] <- list(NULL)
+    } else {
+      return(invisible(NULL))
+    }
+    if (!identical(case, draft())) replace_draft(case)
+  }
+
+  run_current_case <- function() {
+    case <- draft()
+    qc <- build_qc(case$values, case$clinical)
+    if (!is.null(case$file_error) || !qc$finite_ok || !qc$clinical_ok || !nzchar(case$sample_id)) {
+      showNotification("请补全样本编号、临床变量和7基因数值后再运行评估。", type = "error")
+      return(invisible(NULL))
+    }
+    prediction(make_snapshot(case))
+  }
+
+  observeEvent(input$case_action, {
+    action <- input$case_action
+    if (identical(action$type, "upload") && is.character(action$name) && length(action$name) == 1) {
+      case <- empty_case
+      case$source <- paste0("CSV：", action$name)
+      case$upload <- list(name = action$name, size = action$size, revision = action$revision)
+      replace_draft(case)
+      sync_controls(case, revision = action$revision)
+    } else if (identical(action$type, "edit") && is.character(action$field) && length(action$field) == 1 &&
+               is.character(action$value) && length(action$value) == 1) {
+      edit_case(action$field, action$value)
+    } else if (identical(action$type, "run")) {
+      run_current_case()
+    } else if (identical(action$type, "demo")) {
+      name <- action$name
+      if (identical(name, "preview")) {
+        if (is.null(displayed_prediction())) {
+          report_preview(make_snapshot(new_example("low"), preview_only = TRUE))
+        }
+        updateNavbarPage(session, "tabs", selected = "评估报告")
+      } else if (isTRUE(name %in% c("low", "high", "boundary"))) {
+        case <- new_example(name)
+        replace_draft(case)
+        sync_controls(case, revision = action$revision, clear_file = TRUE)
+        prediction(make_snapshot(case))
+      }
+    }
   })
 
   output$download_template <- downloadHandler(
-    filename = function() "NeuroLLPSAI_7gene_expression_template.csv",
+    filename = "NeuroLLPSAI_7gene_expression_template.csv",
     content = function(file) {
-      write.csv(
-        data.frame(Gene = genes, Expression = NA_real_, stringsAsFactors = FALSE),
-        file,
-        row.names = FALSE,
-        na = ""
-      )
+      write.csv(data.frame(Gene = genes, Expression = NA_real_), file, row.names = FALSE, na = "")
     }
   )
 
-  # V4.5：交互示例采用“原位刷新”，避免先清空prediction导致右侧03区域闪烁。
-  # 同时冻结服务器程序化更新的临床输入，避免updateRadioButtons/updateSelectInput
-  # 再次触发临床变量observer而把刚生成的结果清空。
-  set_case <- function(row, source_name, sample_id, instant_predict = TRUE) {
-    vals <- as.numeric(unlist(row[1, genes, drop = FALSE], use.names = FALSE))
-    names(vals) <- genes
-    clin <- list(
-      age_18m = as.integer(row$age_18m[1]),
-      mycn_status = as.integer(row$mycn_status[1]),
-      inss_stage = as.character(row$inss_stage[1])
+  example_download <- function(name) {
+    downloadHandler(
+      filename = paste0(toupper(name), "_exact.csv"),
+      content = function(file) {
+        values <- new_example(name)$values
+        writeLines(c("Gene,Expression", paste(genes, sprintf("%.17g", values[genes]), sep = ",")), file, useBytes = TRUE)
+      }
     )
-
-    # 判断三个临床控件是否确实需要浏览器端同步。
-    # 只有需要变化时才设置跨flush target，避免“值本来相同”时target长期残留。
-    input_now <- isolate(list(
-      age_18m = suppressWarnings(as.integer(input$age_group)),
-      mycn_status = suppressWarnings(as.integer(input$mycn_status)),
-      inss_stage = as.character(input$inss_stage)
-    ))
-
-    needs_clinical_sync <- !(
-      identical(input_now$age_18m, as.integer(clin$age_18m)) &&
-      identical(input_now$mycn_status, as.integer(clin$mycn_status)) &&
-      identical(input_now$inss_stage, as.character(clin$inss_stage))
-    )
-
-    if (isTRUE(needs_clinical_sync)) {
-      programmatic_clinical_target(clin)
-    } else {
-      programmatic_clinical_target(NULL)
-    }
-
-    # 当前flush仍使用freezeReactiveValue，防止本次服务器更新造成即时依赖失效；
-    # 下一次浏览器回传则由programmatic_clinical_target负责识别。
-    freezeReactiveValue(input, "age_group")
-    freezeReactiveValue(input, "mycn_status")
-    freezeReactiveValue(input, "inss_stage")
-
-    current_values(vals)
-    current_clinical(clin)
-    current_source(source_name)
-    current_qc(build_qc(vals, clin, source_name))
-
-    updateRadioButtons(session, "age_group", selected = as.character(clin$age_18m))
-    updateRadioButtons(session, "mycn_status", selected = as.character(clin$mycn_status))
-    updateSelectInput(session, "inss_stage", selected = clin$inss_stage)
-    updateTextInput(session, "sample_id", value = sample_id)
-
-    if (isTRUE(instant_predict)) {
-      # 示例数据来自锁定训练参考，可直接完成QC并刷新AI；
-      # 不先prediction(NULL)，旧结果会保留到新结果计算完成，因此视觉上不闪空白。
-      qc_step(4)
-      qc_running(FALSE)
-      auto_predict_after_qc(FALSE)
-
-      new_prediction <- calc_prediction(vals, clin)
-      prediction(new_prediction)
-      last_run_time(Sys.time())
-    } else {
-      qc_step(0)
-      qc_running(TRUE)
-      auto_predict_after_qc(TRUE)
-    }
   }
 
-  observeEvent(input$demo_low, {
-    set_case(
-      demo_low_row,
-      "锁定训练数据：低风险参考模式",
-      "TRAIN-REF-LOW",
-      instant_predict = TRUE
-    )
-    showNotification("低风险交互示例已载入，AI结果已刷新。", duration = 1.5)
-  })
-
-  observeEvent(input$demo_high, {
-    set_case(
-      demo_high_row,
-      "锁定训练数据：高风险参考模式",
-      "TRAIN-REF-HIGH",
-      instant_predict = TRUE
-    )
-    showNotification("高风险交互示例已载入，AI结果已刷新。", duration = 1.5)
-  })
+  output$download_example <- example_download("high")
+  output$download_example_low <- example_download("low")
+  output$download_example_boundary <- example_download("boundary")
 
   observeEvent(input$csv_file, {
-    req(input$csv_file)
-
-    df <- tryCatch(
-      read.csv(input$csv_file$datapath, stringsAsFactors = FALSE, check.names = FALSE),
+    file <- input$csv_file
+    case <- draft()
+    upload <- case$upload
+    req(file, upload, identical(file$name, upload$name), isTRUE(file$size == upload$size))
+    case["upload"] <- list(NULL)
+    parsed <- tryCatch(
+      read.csv(file$datapath, stringsAsFactors = FALSE, check.names = FALSE),
       error = function(e) NULL
     )
 
-    if (is.null(df)) {
-      current_values(NULL)
-      current_qc(list(
-        source = paste0("CSV：", input$csv_file$name),
-        gene_complete = FALSE,
-        clinical_ok = TRUE,
-        complete_ok = FALSE,
-        finite_ok = FALSE,
-        coverage_status = "invalid",
-        outside_minmax = character(0),
-        outside_1_99 = character(0),
-        file_error = TRUE,
-        message = "CSV读取失败。"
-      ))
-      prediction(NULL)
-      return()
+    if (is.null(parsed)) {
+      case$file_error <- "CSV读取失败。"
+    } else {
+      columns <- tolower(trimws(names(parsed)))
+      gene_col <- which(columns == "gene")
+      expr_col <- which(columns == "expression")
+      if (length(gene_col) != 1 || length(expr_col) != 1) {
+        case$file_error <- "CSV必须包含 Gene 和 Expression 两列。"
+      } else {
+        symbols <- toupper(trimws(as.character(parsed[[gene_col]])))
+        missing <- setdiff(genes, symbols)
+        duplicates <- unique(symbols[duplicated(symbols)])
+        if (length(missing) || length(duplicates)) {
+          messages <- c(
+            if (length(missing)) paste0("缺少：", paste(missing, collapse = "、")),
+            if (length(duplicates)) paste0("重复：", paste(duplicates, collapse = "、"))
+          )
+          case$file_error <- paste(messages, collapse = "，")
+        } else {
+          values <- suppressWarnings(as.numeric(parsed[[expr_col]][match(genes, symbols)]))
+          case$values <- setNames(values, genes)
+        }
+      }
     }
 
-    cn <- tolower(trimws(colnames(df)))
-    gene_col <- which(cn == "gene")
-    expr_col <- which(cn == "expression")
-
-    if (length(gene_col) != 1 || length(expr_col) != 1) {
-      current_values(NULL)
-      current_qc(list(
-        source = paste0("CSV：", input$csv_file$name),
-        gene_complete = FALSE,
-        clinical_ok = TRUE,
-        complete_ok = FALSE,
-        finite_ok = FALSE,
-        coverage_status = "invalid",
-        outside_minmax = character(0),
-        outside_1_99 = character(0),
-        file_error = TRUE,
-        message = "CSV必须包含 Gene 和 Expression 两列。"
-      ))
-      prediction(NULL)
-      return()
-    }
-
-    g <- toupper(trimws(as.character(df[[gene_col]])))
-    e <- suppressWarnings(as.numeric(df[[expr_col]]))
-    duplicate_genes <- unique(g[duplicated(g)])
-    required_present <- genes %in% g
-    complete_ok <- all(required_present) && length(duplicate_genes) == 0
-
-    if (!complete_ok) {
-      msg <- c()
-      missing <- genes[!required_present]
-      if (length(missing) > 0) msg <- c(msg, paste0("缺少：", paste(missing, collapse = "、")))
-      if (length(duplicate_genes) > 0) msg <- c(msg, paste0("重复：", paste(duplicate_genes, collapse = "、")))
-
-      current_values(NULL)
-      current_qc(list(
-        source = paste0("CSV：", input$csv_file$name),
-        gene_complete = FALSE,
-        clinical_ok = TRUE,
-        complete_ok = FALSE,
-        finite_ok = FALSE,
-        coverage_status = "invalid",
-        outside_minmax = character(0),
-        outside_1_99 = character(0),
-        file_error = TRUE,
-        message = paste(msg, collapse = "；")
-      ))
-      prediction(NULL)
-      return()
-    }
-
-    values <- setNames(sapply(genes, function(x) e[match(x, g)]), genes)
-    current_values(values)
-    current_source(paste0("CSV：", input$csv_file$name))
-    current_qc(build_qc(values, current_clinical(), current_source()))
-    qc_step(0)
-    qc_running(TRUE)
-    auto_predict_after_qc(FALSE)
-    prediction(NULL)
-    showNotification("CSV读取完成，正在进行多模态输入质控。")
-  })
-
-  observeEvent(input$use_manual, {
-    values <- sapply(genes, function(g) input[[paste0("manual_", g)]])
-    names(values) <- genes
-
-    if (!all(is.finite(values))) {
-      showNotification("请确保7个基因均填写有效数字。", type = "error")
-      return()
-    }
-
-    current_values(values)
-    current_source("高级模式：手动输入")
-    current_qc(build_qc(values, current_clinical(), current_source()))
-    qc_step(0)
-    qc_running(TRUE)
-    auto_predict_after_qc(FALSE)
-    prediction(NULL)
-    showNotification("已采用手动表达输入，正在进行多模态输入质控。")
-  })
-
-  observeEvent(input$run_ai, {
-    qc <- current_qc()
-    vals <- current_values()
-    clin <- current_clinical()
-
-    if (isTRUE(qc_running()) || qc_step() < 4) {
-      showNotification("数据质控尚未完成，请稍候。", type = "warning")
-      return()
-    }
-
-    if (is.null(qc) || !isTRUE(qc$complete_ok) || !isTRUE(qc$finite_ok)) {
-      showNotification("当前多模态输入未通过必要质控，无法运行AI。", type = "error")
-      return()
-    }
-
-    showNotification("正在运行Fusion RSF、局部XAI与可靠性分析……", duration = 2)
-    prediction(calc_prediction(vals, clin))
-    last_run_time(Sys.time())
-    showNotification("多模态AI评估完成，可查看结果或生成报告。")
+    replace_draft(case)
+    sync_controls(case, revision = upload$revision, expression_only = TRUE)
   })
 
   output$qc_summary <- renderUI({
-    qc <- current_qc()
-    step <- qc_step()
-
-    pending_badge <- function(label) {
-      div(class = "qc-badge qc-pending", div(class = "qc-symbol", "○"), div(class = "qc-text", label))
+    case <- draft()
+    qc <- build_qc(case$values, case$clinical)
+    if (!is.null(case$file_error)) {
+      return(div(class = "warn-strip", strong("数据读取未通过："), case$file_error))
     }
 
-    staged_badge <- function(index, ok, good, bad, warn = FALSE) {
-      if (step < index) return(pending_badge(paste0("待检测：", good)))
-      status_badge(ok, good, bad, warn = warn)
-    }
-
-    if (is.null(qc)) {
-      return(tagList(
-        div(class = "small-note", "当前分子数据源：尚未选择"),
-        div(
-          class = "qc-grid",
-          pending_badge("待检测：临床+分子完整"),
-          pending_badge("待检测：7/7基因"),
-          pending_badge("待检测：表达数值"),
-          pending_badge("待检测：训练分布")
-        ),
-        div(class = "small-note", "载入示例、上传CSV或确认手动输入后，系统会依次执行检查。")
-      ))
-    }
-
-    if (isTRUE(qc$file_error)) {
-      return(div(class = "warn-strip", strong("数据读取未通过："), qc$message))
-    }
-
-    coverage_good <- identical(qc$coverage_status, "green")
-    coverage_warn <- identical(qc$coverage_status, "yellow")
-    coverage_bad <- identical(qc$coverage_status, "red")
-    coverage_text <- if (coverage_bad) {
-      paste0("超训练范围：", paste(qc$outside_minmax, collapse = "、"))
-    } else if (coverage_warn) {
-      paste0("接近分布边缘：", paste(qc$outside_1_99, collapse = "、"))
-    } else {
-      "训练分布覆盖良好"
-    }
+    distribution <- switch(qc$coverage_status,
+      green = status_badge(TRUE, "训练分布覆盖良好", ""),
+      yellow = status_badge(FALSE, "", paste0("接近分布边缘：", paste(qc$outside_1_99, collapse = "、")), warn = TRUE),
+      red = status_badge(FALSE, "", paste0("超训练范围：", paste(qc$outside_minmax, collapse = "、"))),
+      invalid = div(class = "qc-badge qc-pending", "○", div(class = "qc-text", "训练分布尚未评估"))
+    )
 
     tagList(
-      div(class = "small-note", paste0("当前数据源：", qc$source)),
+      div(class = "small-note", paste0("当前数据源：", case$source)),
       div(
         class = "qc-grid",
-        staged_badge(1, qc$clinical_ok && qc$gene_complete, "临床+分子输入完整", "输入不完整"),
-        staged_badge(2, qc$gene_complete, "7/7基因完整", "基因不完整"),
-        staged_badge(3, qc$finite_ok, "表达值均为数值", "存在无效数值"),
-        if (step < 4) {
-          pending_badge("待检测：训练分布")
-        } else if (coverage_bad) {
-          status_badge(FALSE, "", coverage_text)
-        } else if (coverage_warn) {
-          status_badge(FALSE, "", coverage_text, warn = TRUE)
+        status_badge(qc$clinical_ok, "三项临床变量已确认", "请确认年龄、MYCN及INSS"),
+        status_badge(nzchar(case$sample_id), "样本编号已填写", "请填写匿名样本编号"),
+        if (is.null(case$values)) {
+          text <- if (is.null(case$upload)) "等待7基因表达" else "正在读取CSV"
+          div(class = "qc-badge qc-pending", "○", div(class = "qc-text", text))
         } else {
-          status_badge(TRUE, coverage_text, "")
-        }
+          status_badge(qc$finite_ok, "7/7表达值有效", paste0("存在无效数值：", paste(qc$invalid_genes, collapse = "、")))
+        },
+        distribution
       ),
-      if (isTRUE(qc_running())) {
-        div(class = "small-note", "正在逐项检查数据，请稍候……")
-      } else {
-        div(class = "small-note", "必要质控完成。分布边缘/超范围提示不会自动禁止科研推理，但应在结果中谨慎解释。")
+      if (qc$coverage_status %in% c("yellow", "red")) {
+        div(class = "small-note", "可运行科研评估，结果和报告会保留分布范围提示。")
       }
     )
   })
 
   output$input_preview <- renderUI({
-    vals <- current_values()
-    if (is.null(vals)) return(NULL)
-    clin <- current_clinical()
-
-    gene_rows <- lapply(
-      genes,
-      function(g) {
-        tags$tr(
-          tags$td(g),
-          tags$td(sprintf("%.5f", vals[g])),
-          tags$td(paste0(round(gene_q01[g], 2), " – ", round(gene_q99[g], 2))),
-          tags$td(paste0(round(gene_min[g], 2), " – ", round(gene_max[g], 2)))
-        )
-      }
-    )
+    case <- draft()
+    if (is.null(case$values)) return(NULL)
+    clin <- case$clinical
+    gene_rows <- lapply(genes, function(g) {
+      value <- case$values[[g]]
+      tags$tr(
+        tags$td(g),
+        tags$td(if (is.finite(value)) sprintf("%.17g", value) else "待填写"),
+        tags$td(sprintf("%.2f–%.2f", gene_q01[g], gene_q99[g])),
+        tags$td(sprintf("%.2f–%.2f", gene_min[g], gene_max[g]))
+      )
+    })
 
     tagList(
-      div(
-        class = "multimodal-chip-row",
-        span(class = "multimodal-chip", paste0("年龄：", ifelse(clin$age_18m == 1, "≥18月", "<18月"))),
-        span(class = "multimodal-chip", paste0("MYCN：", ifelse(clin$mycn_status == 1, "扩增", "未扩增"))),
-        span(class = "multimodal-chip", paste0("INSS：", clin$inss_stage))
+      div(class = "multimodal-chip-row",
+        span(class = "multimodal-chip", paste0("年龄：", if (is.na(clin$age_18m)) "待确认" else human_feature_value("age_18m", clin$age_18m))),
+        span(class = "multimodal-chip", paste0("MYCN：", if (is.na(clin$mycn_status)) "待确认" else human_feature_value("mycn_status", clin$mycn_status))),
+        span(class = "multimodal-chip", paste0("INSS：", if (!nzchar(clin$inss_stage)) "待确认" else clin$inss_stage))
       ),
       tags$table(
         class = "data-table",
@@ -2415,6 +2315,11 @@ server <- function(input, output, session) {
         tags$tbody(gene_rows)
       )
     )
+  })
+
+  output$mobile_result_jump <- renderUI({
+    if (is.null(prediction())) return(NULL)
+    tags$a(href = "#assessment_results", class = "btn btn-primary", "查看本次结果")
   })
 
   output$no_prediction_hint <- renderUI({
@@ -2450,7 +2355,7 @@ server <- function(input, output, session) {
     tagList(
       div(
         class = "result-hero",
-        div(class = "result-eyebrow", "核心多模态AI结果"),
+        div(class = "result-eyebrow", paste0("样本编号：", x$sample_id)),
         div(class = "result-main", paste0("Fusion RSF：", overall$level)),
         div(class = "result-sub", overall$brief),
         risk_gauge(x$fusion_pct)
@@ -2472,14 +2377,17 @@ server <- function(input, output, session) {
 
       div(
         class = "calibration-note",
-        strong("概率解释提示："),
-        "独立外部校准显示模型总体存在一定风险高估倾向，尤其1年时间窗。以上数值为研究级模型估计，并非临床确定性概率；请与风险百分位及下方可靠性指标联合解释。"
+        external_calibration_note,
+        " ",
+        actionLink("go_validation", "查看外部验证")
       ),
 
       plotOutput("assessment_survival_plot", height = "280px"),
 
       div(class = "section-title", "患者级局部XAI"),
-      xai_table_ui(x$xai),
+      xai_table_ui(x$xai, n = 3),
+      tags$details(class = "csv-help", tags$summary(class = "advanced-summary", "查看其余特征"),
+                   xai_table_ui(tail(x$xai, -3))),
       div(class = "xai-note", "解释方法：保持其余输入不变，将单个特征依次替换为80个固定训练参考病例的真实取值，再观察Fusion RSF风险变化。该结果解释模型局部行为，不代表生物学因果效应，也不是SHAP。"),
 
       div(class = "section-title", style = "margin-top:20px;", "AI可靠性"),
@@ -2519,93 +2427,140 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$go_report, {
+    req(prediction())
     updateNavbarPage(session, "tabs", selected = "评估报告")
   })
 
-  output$report_ui <- renderUI({
-    x <- prediction()
+  observeEvent(input$go_validation, {
+    updateNavbarPage(session, "tabs", selected = "验证与应用")
+  })
 
+  report_content <- function(x) {
+    overall <- overall_text(x)
+    time_text <- format(x$generated_at, "%Y-%m-%d %H:%M:%S UTC%z", tz = "Asia/Hong_Kong")
+    coverage_text <- switch(
+      x$coverage_status,
+      green = "训练分布覆盖良好",
+      yellow = paste0("接近训练分布边缘：", paste(x$outside_1_99, collapse = "、")),
+      red = paste0("存在训练范围外输入：", paste(x$outside_minmax, collapse = "、"))
+    )
+
+    section <- function(title, ...) {
+      tags$section(class = "report-section", tags$h2(class = "report-section-title", title), ...)
+    }
+    model_card <- function(name, score_label, score, pct, high) {
+      div(
+        class = "model-card",
+        div(class = "model-name", name),
+        div(class = "model-judgement", if (high) "高风险方向" else "低风险方向"),
+        div(class = "small-note", sprintf("%s %.3f · 训练集百分位 %.2f", score_label, score, pct)),
+        risk_gauge(pct)
+      )
+    }
+    timepoints <- c("1年" = x$surv_1y, "3年" = x$surv_3y, "5年" = x$surv_5y)
+
+    tags$article(
+      class = "report-shell",
+      tags$header(
+        class = "report-header",
+        div(
+          tags$h1(class = "report-title", "NeuroLLPSAI 多模态AI预后评估报告"),
+          div(class = "small-note", if (isTRUE(x$preview_only)) "报告示例 · 训练参考模式" else "科研与竞赛展示原型")
+        ),
+        div(
+          class = "report-meta",
+          div(paste0("样本编号：", x$sample_id)),
+          div(paste0("数据来源：", x$source)),
+          div(paste0("模型版本：", x$model_version)),
+          div(paste0("应用版本：", x$app_version)),
+          div(paste0("生成时间：", time_text))
+        )
+      ),
+      section(
+        "1. 核心AI风险结论",
+        div(class = "result-main", overall$level),
+        div(class = "result-sub", overall$brief),
+        risk_gauge(x$fusion_pct)
+      ),
+      section(
+        "2. 多模态输入",
+        div(
+          class = "multimodal-chip-row",
+          span(class = "multimodal-chip", paste0("年龄：", human_feature_value("age_18m", x$clinical$age_18m))),
+          span(class = "multimodal-chip", paste0("MYCN：", human_feature_value("mycn_status", x$clinical$mycn_status))),
+          span(class = "multimodal-chip", paste0("INSS：", x$clinical$inss_stage))
+        ),
+        tags$table(
+          class = "data-table",
+          tags$thead(tags$tr(tags$th("Gene"), tags$th("Expression"))),
+          tags$tbody(lapply(genes, function(g) {
+            tags$tr(tags$td(g), tags$td(sprintf("%.17g", x$values[[g]])))
+          }))
+        ),
+        div(class = "small-note", "表达值保留最多 17 位有效数字，便于按原始精度复算。")
+      ),
+      section(
+        "3. 三模型风险参照",
+        div(
+          class = "model-grid three",
+          model_card("Fusion RSF", "风险评分", x$fusion_score, x$fusion_pct, x$fusion_high),
+          model_card("Clinical Cox", "线性预测值", x$clinical_score, x$clinical_pct, x$clinical_high),
+          model_card("Final multivariable Cox", "风险评分", x$finalcox_score, x$finalcox_pct, x$finalcox_high)
+        )
+      ),
+      section(
+        "4. Fusion RSF预测生存概率",
+        div(class = "survival-summary", lapply(names(timepoints), function(label) {
+          div(class = "surv-mini", div(class = "surv-year", label),
+              div(class = "surv-value", sprintf("%.1f%%", 100 * timepoints[[label]])))
+        })),
+        div(class = "small-note", external_calibration_note)
+      ),
+      section(
+        "5. 患者级局部XAI",
+        xai_table_ui(x$xai),
+        div(class = "small-note", "局部扰动解释用于描述模型行为，不代表因果效应。")
+      ),
+      section(
+        "6. AI可靠性",
+        tags$ul(
+          tags$li(paste0("数据覆盖：", coverage_text)),
+          tags$li(paste0("模型一致性：", x$agreement_n, "/3方向一致")),
+          tags$li(sprintf(
+            "局部稳定性：最大风险百分位变化 %.2f 个百分点。标签翻转 %d/%d。",
+            x$sensitivity$max_change, x$sensitivity$flip_count, x$sensitivity$perturbation_count
+          ))
+        ),
+        div(class = "small-note", "这些指标描述模型可靠性线索，不表示概率置信度或统计学95%置信区间。")
+      ),
+      section(
+        "7. 使用边界",
+        div(class = "small-note", "本报告用于科研与竞赛展示，不用于临床诊断、治疗决策或个体化医疗建议。Fusion RSF 已完成独立外部验证，跨平台稳健性扩展使用辅助模型。后续需要多中心验证、跨平台标准化及校准与前瞻性研究。")
+      )
+    )
+  }
+
+  output$report_actions <- renderUI({
+    if (is.null(displayed_prediction())) return(NULL)
+    div(
+      class = "report-actions no-print",
+      actionButton("print_report", "打印 / 保存为PDF", onclick = "window.print();"),
+      downloadButton("download_report", "下载HTML评估报告")
+    )
+  })
+
+  output$report_ui <- renderUI({
+    x <- displayed_prediction()
     if (is.null(x)) {
       return(div(
         class = "card",
         div(class = "section-title", "尚未生成评估报告"),
-        div(class = "section-sub", "请先在“智能评估”页面完成多模态AI预后评估。"),
+        div(class = "section-sub", "请确认当前样本的输入，在智能评估页面运行后查看报告。"),
         actionLink("back_assess", "前往智能评估")
       ))
     }
 
-    overall <- overall_text(x)
-    sid <- if (!is.null(input$sample_id) && nzchar(input$sample_id)) input$sample_id else "未命名样本"
-    time_text <- if (!is.null(last_run_time())) format(last_run_time(), "%Y-%m-%d %H:%M") else format(Sys.time(), "%Y-%m-%d %H:%M")
-
-    coverage_text <- if (x$coverage_status == "green") {
-      "训练分布覆盖良好"
-    } else if (x$coverage_status == "yellow") {
-      paste0("接近训练分布边缘：", paste(x$outside_1_99, collapse = "、"))
-    } else {
-      paste0("存在训练范围外输入：", paste(x$outside_minmax, collapse = "、"))
-    }
-
-    tagList(
-      div(
-        class = "report-shell",
-        div(
-          class = "report-header",
-          div(div(class = "report-title", "NeuroLLPSAI 多模态AI预后评估报告"), div(class = "small-note", "科研与竞赛展示原型")),
-          div(class = "report-meta", div(paste0("样本编号：", sid)), div(paste0("数据来源：", current_source())), div(paste0("生成时间：", time_text)))
-        ),
-
-        div(class = "report-section", div(class = "report-section-title", "1. 核心AI风险结论"), div(class = "result-main", overall$level), div(class = "result-sub", overall$brief), risk_gauge(x$fusion_pct)),
-
-        div(
-          class = "report-section",
-          div(class = "report-section-title", "2. 多模态输入"),
-          div(class = "multimodal-chip-row",
-              span(class = "multimodal-chip", paste0("年龄：", ifelse(x$clinical$age_18m == 1, "≥18月", "<18月"))),
-              span(class = "multimodal-chip", paste0("MYCN：", ifelse(x$clinical$mycn_status == 1, "扩增", "未扩增"))),
-              span(class = "multimodal-chip", paste0("INSS：", x$clinical$inss_stage))),
-          tags$table(class = "data-table", tags$thead(tags$tr(tags$th("Gene"), tags$th("Expression"))), tags$tbody(lapply(genes, function(g) tags$tr(tags$td(g), tags$td(sprintf("%.5f", x$values[g]))))))
-        ),
-
-        div(
-          class = "report-section",
-          div(class = "report-section-title", "3. 三模型风险参照"),
-          div(class = "model-grid three",
-              div(class = "model-card", div(class = "model-name", "Fusion RSF"), div(class = "model-judgement", if (x$fusion_high) "高风险倾向" else "低风险倾向"), risk_gauge(x$fusion_pct)),
-              div(class = "model-card", div(class = "model-name", "Clinical Cox"), div(class = "model-judgement", if (x$clinical_high) "高风险" else "低风险"), risk_gauge(x$clinical_pct)),
-              div(class = "model-card", div(class = "model-name", "Final multivariable Cox"), div(class = "model-judgement", if (x$finalcox_high) "高风险" else "低风险"), risk_gauge(x$finalcox_pct)))
-        ),
-
-        div(
-          class = "report-section",
-          div(class = "report-section-title", "4. Fusion RSF预测生存概率"),
-          div(class = "survival-summary",
-              div(class = "surv-mini", div(class = "surv-year", "1年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_1y))),
-              div(class = "surv-mini", div(class = "surv-year", "3年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_3y))),
-              div(class = "surv-mini", div(class = "surv-year", "5年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_5y)))),
-          div(class = "small-note", "外部校准显示模型总体存在一定风险高估倾向，尤其1年时间窗；以上为研究级模型估计，应结合风险百分位与可靠性信息解释。")
-        ),
-
-        div(class = "report-section", div(class = "report-section-title", "5. 患者级局部XAI"), xai_table_ui(x$xai), div(class = "small-note", "局部扰动解释用于描述模型行为，不代表因果效应。")),
-
-        div(
-          class = "report-section",
-          div(class = "report-section-title", "6. AI可靠性"),
-          tags$ul(
-            tags$li(paste0("数据覆盖：", coverage_text)),
-            tags$li(paste0("模型一致性：", x$agreement_n, "/3方向一致")),
-            tags$li(paste0("局部稳定性：最大风险百分位变化 ", sprintf("%.2f", x$sensitivity$max_change), " 个百分点；标签翻转 ", x$sensitivity$flip_count, "/", x$sensitivity$perturbation_count, "。"))
-          ),
-          div(class = "small-note", "这些指标用于描述模型可靠性线索，不是概率置信度或统计学95%置信区间。")
-        ),
-
-        div(
-          class = "report-section",
-          div(class = "report-section-title", "7. 使用边界"),
-          div(class = "small-note", "本报告由科研原型自动生成，不构成临床诊断、治疗决策或个体化医疗建议。模型已完成独立外部验证及跨平台稳健性扩展分析，但仍需多中心独立验证、跨平台标准化/校准与前瞻性研究。")
-        )
-      )
-    )
+    report_content(x)
   })
 
   observeEvent(input$back_assess, {
@@ -2614,52 +2569,37 @@ server <- function(input, output, session) {
 
   output$download_report <- downloadHandler(
     filename = function() {
-      sid <- if (!is.null(input$sample_id) && nzchar(input$sample_id)) gsub("[^A-Za-z0-9_-]", "_", input$sample_id) else "sample"
+      x <- req(displayed_prediction())
+      sid <- substr(gsub("[^A-Za-z0-9_-]", "_", x$sample_id), 1, 80)
       paste0("NeuroLLPSAI_", sid, "_multimodal_report.html")
     },
     content = function(file) {
-      x <- prediction()
-      if (is.null(x)) {
-        writeLines("<html><body><p>尚未完成AI评估。</p></body></html>", file)
-        return()
-      }
-
-      overall <- overall_text(x)
-      sid <- if (!is.null(input$sample_id) && nzchar(input$sample_id)) input$sample_id else "未命名样本"
-      coverage_text <- if (x$coverage_status == "green") "训练分布覆盖良好" else if (x$coverage_status == "yellow") paste0("接近训练分布边缘：", paste(x$outside_1_99, collapse = "、")) else paste0("训练范围外：", paste(x$outside_minmax, collapse = "、"))
-
-      gene_rows <- paste0("<tr><td>", genes, "</td><td>", sprintf("%.5f", x$values[genes]), "</td></tr>", collapse = "\n")
-      xai_rows <- paste0(
-        "<tr><td>", safe_html(x$xai$Display), "</td><td>", safe_html(x$xai$Patient_value), "</td><td>", sprintf("%+.2f", x$xai$Delta_percentile_points), "</td><td>", safe_html(x$xai$Direction), "</td></tr>",
-        collapse = "\n"
+      x <- req(displayed_prediction())
+      offline_style <- "
+        body { margin: 0; line-height: 1.5; }
+        main { max-width: 1140px; margin: 20px auto; padding: 0 12px; }
+        .report-title, .report-section-title { margin-top: 0; }
+        .report-title { margin-bottom: 4px; }
+        @media print {
+          main { margin: 0; padding: 0; }
+          .report-shell { margin: 0; }
+        }
+      "
+      document <- htmltools::renderTags(tagList(
+        tags$head(
+          tags$meta(charset = "utf-8"),
+          tags$meta(name = "viewport", content = "width=device-width, initial-scale=1"),
+          tags$title("NeuroLLPSAI 多模态AI预后评估报告"),
+          tags$style(HTML(css_text)),
+          tags$style(HTML(offline_style))
+        ),
+        tags$body(tags$main(report_content(x)))
+      ))
+      lines <- c(
+        '<!DOCTYPE html>', '<html lang="zh-CN">', '<head>', document$head,
+        '</head>', document$html, '</html>'
       )
-
-      html <- paste0(
-'<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>NeuroLLPSAI Multimodal Report</title>
-<style>
-body{font-family:Arial,"Microsoft YaHei",sans-serif;margin:40px;color:#172033;line-height:1.7;}
-h1{color:#164e72}.box{border:1px solid #dfe7ee;border-radius:12px;padding:16px;margin:14px 0}.big{font-size:28px;font-weight:800}table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid #e7edf3;text-align:left}.note{color:#687786;font-size:12px}
-</style>
-</head>
-<body>
-<h1>NeuroLLPSAI 多模态AI预后评估报告</h1>
-<p>样本编号：', safe_html(sid), '</p>
-<p>数据来源：', safe_html(current_source()), '</p>
-<div class="box"><div class="big">Fusion RSF：', safe_html(overall$level), '</div><p>', safe_html(overall$brief), '</p><p>训练集风险位置第 ', round(x$fusion_pct), ' 百分位。</p></div>
-<div class="box"><h3>多模态输入</h3><p>年龄：', ifelse(x$clinical$age_18m == 1, "≥18月", "<18月"), '；MYCN：', ifelse(x$clinical$mycn_status == 1, "扩增", "未扩增"), '；INSS：', safe_html(x$clinical$inss_stage), '</p><table><tr><th>Gene</th><th>Expression</th></tr>', gene_rows, '</table></div>
-<div class="box"><h3>三模型风险参照</h3><p>Fusion RSF：', if (x$fusion_high) "高风险倾向" else "低风险倾向", '（第 ', round(x$fusion_pct), ' 百分位）</p><p>Clinical Cox：', if (x$clinical_high) "高风险" else "低风险", '（第 ', round(x$clinical_pct), ' 百分位）</p><p>Final multivariable Cox：', if (x$finalcox_high) "高风险" else "低风险", '（第 ', round(x$finalcox_pct), ' 百分位）</p></div>
-<div class="box"><h3>Fusion RSF预测生存概率</h3><p>1年：', sprintf("%.1f%%", 100*x$surv_1y), '　3年：', sprintf("%.1f%%", 100*x$surv_3y), '　5年：', sprintf("%.1f%%", 100*x$surv_5y), '</p><p class="note">外部校准显示模型总体存在一定风险高估倾向，尤其1年时间窗；以上为研究级模型估计，应结合风险百分位与可靠性信息解释。</p></div>
-<div class="box"><h3>患者级局部XAI</h3><table><tr><th>特征</th><th>当前值</th><th>风险百分位变化</th><th>方向</th></tr>', xai_rows, '</table><p class="note">单特征边际扰动用于解释模型局部行为，不代表因果效应。</p></div>
-<div class="box"><h3>AI可靠性</h3><p>数据覆盖：', safe_html(coverage_text), '</p><p>模型一致性：', x$agreement_n, '/3方向一致。</p><p>局部稳定性：最大风险百分位变化 ', sprintf("%.2f", x$sensitivity$max_change), ' 个百分点；标签翻转 ', x$sensitivity$flip_count, '/', x$sensitivity$perturbation_count, '。</p><p class="note">局部稳定性不是95%置信区间或概率置信度。</p></div>
-<p class="note">本报告仅用于科研与竞赛展示，不用于临床诊断、治疗决策或个体化医疗建议。核心模型已完成独立外部验证及跨平台稳健性扩展分析，仍需多中心和前瞻性研究。</p>
-</body></html>'
-      )
-
-      writeLines(html, file, useBytes = TRUE)
+      writeLines(enc2utf8(lines), file, useBytes = TRUE)
     }
   )
 
