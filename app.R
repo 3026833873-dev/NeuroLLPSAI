@@ -39,7 +39,7 @@ xai_ref <- readRDS(asset_files[["xai_reference"]])
 final_cox_asset <- readRDS(asset_files[["final_cox"]])
 reliability_rules <- readRDS(asset_files[["reliability_rules"]])
 model_registry <- readRDS(asset_files[["model_registry"]])
-app_version <- "V4.6.2"
+app_version <- "V4.6.3"
 model_version <- paste("Fusion RSF", model_registry$version_date)
 
 genes <- as.character(xai_ref$genes)
@@ -166,14 +166,14 @@ crossplatform_evidence <- list(
 
 external_cindex_ci <- sprintf("%.3f–%.3f", external_uncertainty$cindex_low, external_uncertainty$cindex_high)
 external_calibration_note <- sprintf(
-  "外部队列 1 年内有 %d 个死亡事件。模型在该队列倾向高估死亡风险，1 年估计尤其需要谨慎解读。",
+  "模型在外部队列中倾向于高估死亡风险。1 年内仅观察到 %d 例死亡，1 年生存率的校准证据有限。",
   external_uncertainty$events_1y
 )
 
-research_scope <- "仅供科研使用，不用于临床诊疗决策。"
+research_scope <- "用于神经母细胞瘤预后研究，不作为个体诊疗依据。"
 xai_method_note <- paste0(
-  "逐项用 80 个训练参考样本的取值替换当前值，固定其余输入。",
-  "表中差值为当前风险百分位减去替换后平均评分对应的百分位，单位为百分点。"
+  "每次只改一项输入，分别代入 80 个训练参考样本的取值，再将平均评分换算为训练百分位。",
+  "表中正值表示当前样本的评分位置更高，负值表示更低。"
 )
 
 reliability_percent <- function(n, total) sprintf("%.2f%%", 100 * n / total)
@@ -499,8 +499,8 @@ comparison_cards <- function(x) {
   div(
     class = "model-grid three",
     model_card("Fusion RSF", "风险评分", x$fusion_score, x$fusion_pct, x$fusion_high),
-    model_card("Clinical Cox · 临床", "线性预测值", x$clinical_score, x$clinical_pct, x$clinical_high),
-    model_card("Final multivariable Cox · 七基因", "风险评分", x$finalcox_score, x$finalcox_pct, x$finalcox_high)
+    model_card("临床 Cox", "线性预测值", x$clinical_score, x$clinical_pct, x$clinical_high),
+    model_card("七基因 Cox", "风险评分", x$finalcox_score, x$finalcox_pct, x$finalcox_high)
   )
 }
 
@@ -616,736 +616,14 @@ model_performance_ui <- function(df) {
   )
 }
 
-css_text <- "
-*,
-*::before,
-*::after{
-  box-sizing:border-box;
-}
-html,
-body{
-  width:100%;
-  max-width:100%;
-}
-body{
-  background:#f4f7fb;
-  color:#172033;
-  font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',Arial,sans-serif;
-}
-[class*='col-'],
-.card,
-.upload-zone,
-.report-shell{
-  min-width:0;
-  max-width:100%;
-}
-.card,
-.upload-zone,
-.report-shell{
-  overflow-wrap:anywhere;
-}
-.navbar{
-  background:#102f4f !important;
-  border:none !important;
-  box-shadow:0 2px 14px rgba(16,47,79,.14);
-}
-.navbar-default .navbar-brand,
-.navbar-default .navbar-nav>li>a{
-  color:#fff !important;
-  font-weight:650;
-}
-.navbar-default .navbar-brand{
-  cursor:pointer;
-  padding:0;
-  transition:background .15s ease,color .15s ease;
-}
-.navbar-brand > a{display:block;padding:15px;color:#fff !important;text-decoration:none;}
-.navbar-default .navbar-brand:hover,
-.navbar-default .navbar-brand:focus{
-  background:#0c2742 !important;
-  color:#fff !important;
-}
-.navbar-default .navbar-nav>.active>a,
-.navbar-default .navbar-nav>.active>a:hover{
-  background:#1d5f8d !important;
-  color:#fff !important;
-}
-.container-fluid{
-  width:100%;
-  max-width:1340px;
-  padding-left:20px;
-  padding-right:20px;
-}
-.tab-content > .tab-pane > .container-fluid{
-  padding-left:0;
-  padding-right:0;
-}
-.navbar-default .navbar-toggle{border-color:#7296ae;}
-.navbar-default .navbar-toggle .icon-bar{background:#fff;}
-.navbar-default .navbar-toggle:hover,.navbar-default .navbar-toggle:focus{background:#21557a;}
-a:focus-visible,button:focus-visible,summary:focus-visible{
-  outline:3px solid #227398;
-  outline-offset:3px;
-}
-.hero a:focus-visible{outline-color:#fff;}
-.form-control,
-.progress,
-.shiny-input-container,
-.shiny-file-input-progress{
-  max-width:100%;
-}
-.hero{
-  display:grid;
-  grid-template-columns:minmax(0,1.55fr) minmax(260px,1fr);
-  align-items:center;
-  gap:clamp(32px,6vw,88px);
-  margin:0 0 24px;
-  padding:clamp(28px,4.5vw,68px);
-  border-radius:20px;
-  color:#fff;
-  background:linear-gradient(112deg,#102f4f 5%,#13506a 100%);
-}
-.hero h1{
-  margin:0 0 18px;
-  font-size:clamp(28px,3.15vw,46px);
-  font-weight:750;
-  line-height:1.25;
-  letter-spacing:-.02em;
-}
-.hero-sub{
-  max-width:42em;
-  margin:0;
-  color:#e0edf2;
-  font-size:17px;
-  line-height:1.8;
-}
-.hero-actions,.result-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;}
-.hero-btn,.hero-btn-secondary,.hero-evidence-link{
-  display:inline-flex;
-  align-items:center;
-  min-height:44px;
-  font-weight:700;
-}
-.hero-btn,.hero-btn-secondary{
-  justify-content:center;
-  padding:10px 18px;
-  border:1px solid #d4e5ed;
-  border-radius:8px;
-  text-decoration:none !important;
-}
-.hero-btn{background:#fff;color:#163e56 !important;}
-.hero-btn:hover{background:#e5f2f3;}
-.hero-btn-secondary{color:#fff !important;}
-.hero-btn-secondary:hover{background:rgba(255,255,255,.12);}
-.hero-evidence{
-  border-left:1px solid #668c9c;
-  padding-left:clamp(25px,4vw,60px);
-}
-.hero-evidence h2{margin:0;font-size:17px;font-weight:700;color:#fff;}
-.hero-stat{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:10px;margin:7px 0;}
-.hero-stat strong{font-size:clamp(40px,4.3vw,62px);font-weight:700;letter-spacing:-.035em;line-height:1.12;}
-.hero-stat span,.hero-evidence p{font-size:14px;color:#e0edf2;}
-.hero-evidence p{margin:4px 0;}
-.hero-evidence-link{color:#fff !important;text-decoration:underline;text-underline-offset:4px;}
-.home-report{margin:0 0 22px;padding:clamp(20px,3vw,38px);border:1px solid #d9e4eb;border-radius:16px;background:#fff;}
-.home-features{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;}
-.home-features > div{border-top:2px solid #9bbdc5;padding-top:14px;}
-.home-features h3{margin:0 0 7px;font-size:18px;font-weight:700;color:#214559;}
-.home-features p,.method-card p{margin:0;color:#4b6070;font-size:15px;line-height:1.75;}
-.method-card p + p{margin-top:8px;}
-.card{
-  background:#fff;
-  border:1px solid #e7edf3;
-  border-radius:18px;
-  padding:22px;
-  margin-bottom:18px;
-  box-shadow:0 5px 18px rgba(28,61,91,.07);
-}
-.section-title{
-  font-size:22px;
-  font-weight:820;
-  margin:0 0 14px 0;
-}
-.section-sub{
-  color:#667585;
-  line-height:1.7;
-  margin-bottom:15px;
-}
-.mode-tabs{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:8px;
-  margin:8px 0 10px;
-}
-.mode-tabs .btn{
-  width:100%;
-  min-width:0;
-  min-height:40px;
-  white-space:normal;
-  line-height:1.25;
-}
-.csv-downloads{
-  display:flex;
-  align-items:center;
-  flex-wrap:wrap;
-  gap:8px;
-  margin-bottom:10px;
-}
-.csv-downloads .btn{
-  white-space:normal;
-  min-height:36px;
-  text-align:left;
-}
-.csv-help{
-  margin-top:10px;
-}
-.assessment-result{
-  scroll-margin-top:16px;
-}
-.assessment-result:focus-visible{
-  outline:2px solid #1e638f;
-  outline-offset:2px;
-}
-@media(min-width:768px){
-  #mobile_result_jump .btn{display:none;}
-}
-@media(max-width:767px){
-  .hero{grid-template-columns:1fr;gap:23px;}
-  .hero-evidence{border-left:0;border-top:1px solid #668c9c;padding:18px 0 0;}
-  .hero-sub{font-size:15px;}
-  .home-features{grid-template-columns:1fr;gap:16px;}
-  #mobile_result_jump:not(:empty){
-    position:fixed;
-    right:max(14px,env(safe-area-inset-right));
-    bottom:max(14px,env(safe-area-inset-bottom));
-    z-index:10;
-    margin:0;
-    box-shadow:0 3px 15px rgba(16,47,79,.24);
-    border-radius:6px;
-  }
-  #mobile_result_jump .btn{
-    min-height:44px;
-    padding:11px 14px;
-  }
-  #mobile_result_jump.result-in-view{visibility:hidden;}
-}
-.mode-btn{
-  padding:13px 12px;
-  border:1px solid #d8e3eb;
-  background:#f9fbfd;
-  border-radius:12px;
-  text-align:center;
-  font-weight:750;
-  cursor:pointer;
-}
-.advanced-panel{
-  margin-top:14px;
-  border-top:1px solid #edf1f4;
-  padding-top:10px;
-}
-.advanced-summary{
-  cursor:pointer;
-  user-select:none;
-  -webkit-user-select:none;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  padding:11px 12px;
-  border-radius:10px;
-  color:#27485f;
-  background:#f7fafc;
-  border:1px solid #e3ebf1;
-  font-weight:750;
-  list-style:none;
-  transition:background .15s ease,border-color .15s ease;
-}
-.advanced-summary:hover{
-  background:#eef6fc;
-  border-color:#c7ddea;
-}
-.advanced-summary::-webkit-details-marker{
-  display:none;
-}
-.advanced-summary::after{
-  content:'▾';
-  color:#1e638f;
-  font-size:15px;
-  margin-left:10px;
-}
-details[open] > .advanced-summary::after{
-  content:'▴';
-}
-.advanced-panel[open] > .advanced-summary{
-  margin-bottom:10px;
-}
-.upload-zone{
-  padding:16px;
-  background:#f7fbfe;
-  border:1px dashed #aac7da;
-  border-radius:14px;
-}
-.info-strip{
-  padding:13px 15px;
-  border-radius:12px;
-  background:#eef6fc;
-  border:1px solid #d7e8f4;
-  line-height:1.65;
-}
-.warn-strip{
-  padding:13px 15px;
-  border-radius:12px;
-  background:#fff7e8;
-  border:1px solid #efdcae;
-  line-height:1.65;
-  margin-bottom:13px;
-}
-.good-strip{
-  padding:13px 15px;
-  border-radius:12px;
-  background:#edf8f2;
-  border:1px solid #cce7d7;
-  line-height:1.65;
-}
-.qc-grid{
-  display:grid;
-  grid-template-columns:repeat(4,1fr);
-  gap:10px;
-  margin:13px 0 4px 0;
-}
-.qc-badge{
-  padding:13px;
-  border-radius:13px;
-  font-size:22px;
-  font-weight:850;
-  text-align:center;
-}
-.qc-text{
-  margin-top:5px;
-  font-size:11px;
-  font-weight:650;
-}
-.qc-ok{background:#edf8f2;color:#27734c;border:1px solid #cce7d7;}
-.qc-warn{background:#fff7e8;color:#9a6b1d;border:1px solid #efdcae;}
-.qc-bad{background:#fdeeee;color:#a34b4b;border:1px solid #efcccc;}
-.qc-pending{
-  background:#f4f6f8;
-  color:#586976;
-  border:1px solid #dfe5ea;
-}
-.qc-pending .qc-symbol{
-  display:inline-block;
-  animation:qcPulse 1s ease-in-out infinite;
-}
-@keyframes qcPulse{
-  0%,100%{opacity:.35;}
-  50%{opacity:1;}
-}
-.data-table{
-  width:100%;
-  border-collapse:collapse;
-  margin-top:10px;
-}
-.data-table th,.data-table td{
-  padding:8px 10px;
-  border-bottom:1px solid #edf1f4;
-  text-align:left;
-}
-.data-table th{
-  background:#f6f9fb;
-  font-size:12px;
-}
-.result-hero{
-  padding:24px;
-  border-radius:17px;
-  background:#f7fafc;
-  border:1px solid #e1e9ef;
-  margin-bottom:14px;
-}
-.result-eyebrow{
-  font-size:13px;
-  color:#637383;
-  margin-bottom:4px;
-}
-.result-main{
-  margin:0;
-  font-size:32px;
-  font-weight:850;
-  margin-bottom:5px;
-}
-.result-section-title{margin:22px 0 8px;font-size:18px;font-weight:750;}
-.result-actions{margin:14px 0 10px;}
-.result-hero .small-note{margin-top:9px;}
-.result-sub{
-  color:#4b5c6a;
-  line-height:1.65;
-}
-.model-grid{
-  display:grid;
-  grid-template-columns:1fr 1fr;
-  gap:14px;
-  margin-bottom:14px;
-}
-.model-card{
-  padding:18px;
-  border-radius:15px;
-  background:#fff;
-  border:1px solid #e0e8ef;
-}
-.model-name{
-  font-size:15px;
-  color:#617080;
-}
-.model-judgement{
-  font-size:25px;
-  font-weight:820;
-  margin:4px 0;
-}
-.risk-gauge-wrap{
-  margin-top:11px;
-}
-.risk-gauge{
-  position:relative;
-  height:10px;
-  border-radius:999px;
-  background:linear-gradient(90deg,#d8edf8 0%,#eef2f5 50%,#f2d7d4 100%);
-}
-.risk-marker{
-  position:absolute;
-  top:-4px;
-  width:14px;
-  height:18px;
-  border-radius:5px;
-  background:#163f62;
-  box-shadow:0 1px 5px rgba(0,0,0,.2);
-}
-.risk-label-row{
-  display:flex;
-  justify-content:space-between;
-  gap:8px;
-  font-size:11px;
-  color:#7b8793;
-  margin-top:6px;
-}
-.risk-label-row strong{
-  color:#384757;
-}
-.survival-summary{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:12px;
-  margin:14px 0 6px 0;
-}
-.surv-mini{
-  padding:14px 10px;
-  background:#f6f9fb;
-  border-radius:13px;
-  text-align:center;
-}
-.surv-year{
-  font-size:12px;
-  color:#687786;
-}
-.surv-value{
-  font-variant-numeric:tabular-nums;
-  font-size:24px;
-  font-weight:820;
-  margin-top:4px;
-}
-.report-shell{
-  background:#fff;
-  border:1px solid #dfe7ee;
-  border-radius:18px;
-  padding:28px;
-  box-shadow:0 6px 18px rgba(28,61,91,.08);
-  margin-bottom:18px;
-}
-.report-header{
-  display:flex;
-  justify-content:space-between;
-  gap:20px;
-  align-items:flex-start;
-  border-bottom:2px solid #e7edf3;
-  padding-bottom:17px;
-  margin-bottom:18px;
-}
-.report-title{
-  margin:0 0 6px;
-  font-size:27px;
-  font-weight:850;
-}
-.report-meta{
-  text-align:right;
-  color:#6a7886;
-  font-size:12px;
-  line-height:1.65;
-}
-.report-section{
-  padding:15px 0;
-  border-bottom:1px solid #edf1f4;
-}
-.report-section:last-child{
-  border-bottom:none;
-}
-.report-section-title{
-  font-size:17px;
-  font-weight:820;
-  margin-bottom:10px;
-}
-.report-actions{
-  display:flex;
-  gap:10px;
-  flex-wrap:wrap;
-  margin-bottom:18px;
-}
-.score-block{
-  margin-bottom:16px;
-}
-.score-head{
-  display:flex;
-  justify-content:space-between;
-  align-items:center;
-  margin-bottom:6px;
-}
-.bar-track{
-  width:100%;
-  height:12px;
-  background:#edf1f4;
-  border-radius:999px;
-  overflow:hidden;
-}
-.bar-fill{
-  height:100%;
-  border-radius:999px;
-  background:linear-gradient(90deg,#7bb3d5,#1e638f);
-}
-.pair-row{
-  display:grid;
-  grid-template-columns:90px 1fr;
-  gap:12px;
-  align-items:start;
-  padding:11px 0;
-  border-bottom:1px solid #edf1f4;
-}
-.pair-time{
-  font-weight:820;
-}
-.pair-values{
-  display:grid;
-  grid-template-columns:1fr 1fr;
-  gap:10px;
-}
-.pair-chip{
-  background:#f6f9fb;
-  border-radius:11px;
-  padding:10px 12px;
-}
-.pair-chip strong{display:block;margin-top:4px;font-size:16px;}
-.vimp-row{
-  margin-bottom:11px;
-}
-.vimp-head{
-  display:flex;
-  justify-content:space-between;
-  margin-bottom:5px;
-  font-size:13px;
-}
-.vimp-track{
-  height:10px;
-  background:#edf1f4;
-  border-radius:999px;
-  overflow:hidden;
-}
-.vimp-fill{
-  height:100%;
-  border-radius:999px;
-  background:#1e638f;
-}
-.roadmap{
-  display:flex;
-  flex-wrap:wrap;
-  align-items:center;
-  gap:9px;
-}
-.road-step{
-  padding:12px 14px;
-  border-radius:12px;
-  background:#f6f9fb;
-  border:1px solid #dfe7ee;
-  font-weight:750;
-}
-.road-step-current{
-  background:#e9f4fb;
-  border-color:#bcd9ea;
-  color:#1e638f;
-}
-.road-arrow{
-  color:#8796a4;
-}
-.small-note{
-  color:#536574;
-  font-size:12px;
-  line-height:1.65;
-}
-.footer-box{
-  color:#687786;
-  font-size:12px;
-  line-height:1.7;
-}
-.btn-primary{
-  background:#1e638f;
-  border-color:#1e638f;
-}
-.btn-primary:hover{
-  background:#164e72;
-  border-color:#164e72;
-}
-.form-control{
-  border-radius:10px;
-}
-
-
-.report-scope{
-  margin-top:12px;
-  color:#526372;
-  font-size:12px;
-  line-height:1.65;
-}
-body:has(.tab-pane.active #report_ui .report-shell) .site-footer{display:none;}
-.footer-divider{padding:0 8px;}
-.site-footer{
-  max-width:1340px;
-  margin:8px auto 24px auto;
-  padding:13px 20px;
-  color:#536574;
-  font-size:12px;
-  line-height:1.7;
-  text-align:center;
-}
-
-@media(max-width:950px){
-  .model-grid{grid-template-columns:1fr;}
-  .qc-grid{grid-template-columns:1fr 1fr;}
-}
-@media(max-width:600px){
-  .container-fluid{padding-left:15px;padding-right:15px;}
-  .tab-pane .row{margin-left:0;margin-right:0;}
-  .tab-pane .row > [class*='col-']{padding-left:0;padding-right:0;}
-  .hero{padding:24px 18px;margin-bottom:14px;border-radius:14px;}
-  .hero h1{margin-bottom:12px;}
-  .hero-actions{margin-top:16px;}
-  .home-report,.card,.report-shell{padding:16px;border-radius:14px;}
-  .qc-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
-  .qc-badge{padding:9px;}
-  .result-hero{padding:15px;}
-  .result-main{font-size:26px;}
-  .survival-summary{gap:5px;}
-  .surv-mini{padding:9px 2px;}
-  .surv-value{font-size:clamp(17px,5.1vw,23px);}
-  .data-table th,.data-table td{padding:6px 4px;}
-  .pair-row{grid-template-columns:minmax(65px,auto) minmax(0,1fr);gap:6px;}
-  .pair-values{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;}
-  .pair-chip{padding:7px;}
-  .upload-zone{padding:12px;}
-  .report-title{font-size:23px;}
-  .report-header{display:block;}
-  .report-meta{text-align:left;margin-top:9px;}
-}
-@media print{
-  .navbar,.report-actions,.shiny-notification,.no-print,.site-footer{display:none !important;}
-  body{background:white;}
-  .container-fluid{max-width:none;}
-  .report-shell{box-shadow:none;border:none;}
-  .report-section-title{break-after:avoid-page;page-break-after:avoid;}
-  .report-header,.report-section:last-child,.model-card,.surv-mini,.data-table tr{
-    break-inside:avoid-page;
-    page-break-inside:avoid;
-  }
-}
-"
-
-
-
-
-css_text <- paste0(css_text, "
-.input-group-title{font-size:14px;font-weight:800;color:#27485f;margin:13px 0 8px 0;}
-.clinical-input-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;}
-.clinical-input-grid > .shiny-input-container{min-width:0;}
-.model-grid.three{grid-template-columns:repeat(3,minmax(0,1fr));}
-.reliability-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0;}
-.reliability-card{padding:16px;border-radius:14px;border:1px solid #dfe7ee;background:#f7fafc;min-height:132px;}
-.reliability-green{background:#edf8f2;border-color:#cce7d7;}
-.reliability-yellow{background:#fff7e8;border-color:#efdcae;}
-.reliability-red{background:#fdeeee;border-color:#efcccc;}
-.reliability-title{font-size:14px;font-weight:850;margin-bottom:7px;}
-.reliability-text{font-size:17px;font-weight:820;margin-bottom:5px;}
-.reliability-detail{font-size:12px;line-height:1.55;color:#526471;}
-.xai-table td:nth-child(3){font-weight:800;}
-.perf-block{padding:14px 0;border-bottom:1px solid #edf1f4;}
-.perf-block:last-child{border-bottom:none;}
-.csv-help .model-grid{margin:10px 0 0;}
-.perf-title{font-size:14px;font-weight:820;margin-bottom:9px;color:#344b5e;}
-.perf-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
-.perf-cell{padding:9px;border-radius:10px;background:#f6f9fb;text-align:center;}
-.perf-cell span{display:block;font-size:12px;color:#526471;}
-.perf-cell strong{display:block;margin-top:3px;font-size:15px;}
-.xai-note{font-size:12px;color:#536574;line-height:1.65;margin-top:8px;}
-.multimodal-chip-row{display:flex;gap:7px;flex-wrap:wrap;margin:8px 0 3px 0;}
-.multimodal-chip{padding:6px 9px;border-radius:999px;background:#edf5fb;color:#315e7e;font-size:11px;font-weight:750;}
-@media(max-width:950px){.model-grid.three,.reliability-grid{grid-template-columns:1fr;}.perf-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media(max-width:600px){.perf-grid{grid-template-columns:1fr 1fr;}}
-.validation-hero{padding:22px;border-radius:17px;background:linear-gradient(135deg,#eef7fc 0%,#f8fbfd 100%);border:1px solid #d4e6f1;margin-bottom:18px;}
-.validation-hero-text{font-size:13px;line-height:1.7;color:#526676;}
-.validation-chain{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0 6px 0;}
-.validation-step{padding:13px 12px;border-radius:12px;background:#fff;border:1px solid #dfe8ef;text-align:center;}
-.validation-step strong{display:block;color:#1e638f;font-size:18px;margin-bottom:3px;}
-.validation-step span{font-size:11px;color:#697989;line-height:1.45;white-space:pre-line;}
-.validation-step-core{background:#f2f8fc;border:2px solid #8fc0dd;box-shadow:0 3px 10px rgba(30,99,143,.08);}
-.validation-step-core strong{color:#155b86;}
-.validation-step-extension{background:#fbfcfd;border:1px dashed #9aaab7;}
-.validation-step-extension strong{color:#556979;}
-.validation-comparison{
-  display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:8px;
-  margin:12px 0;
-}
-.validation-comparison > div{
-  padding:10px 12px;
-  border:1px solid #dfe8ef;
-  border-radius:10px;
-  background:#fff;
-  font-size:12px;
-}
-.validation-comparison strong{
-  display:block;
-  font-size:20px;
-  color:#1e638f;
-}
-.validation-details{
-  margin-top:16px;
-}
-.validation-details-body{
-  margin-top:14px;
-}
-.calibration-note{margin-top:10px;padding:12px 14px;border-radius:11px;background:#fff7e8;border:1px solid #efdcae;font-size:12px;line-height:1.65;color:#725820;}
-/* 结果重算时保持文本和图形的透明度，避免闪烁。 */
-#prediction_area.recalculating,
-#no_prediction_hint.recalculating,
-#assessment_survival_plot.recalculating{
-  opacity:1 !important;
-  transition:none !important;
-}
-
-@media(max-width:950px){.validation-chain{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media(max-width:600px){.validation-chain{grid-template-columns:1fr;}}
-")
-
+# The downloaded report embeds this same sheet for offline use.
+css_text <- paste(readLines("www/interface.css", encoding = "UTF-8", warn = FALSE), collapse = "\n")
 
 # ------------------------------------------------------------
 # 5. UI
 # ------------------------------------------------------------
 ui <- navbarPage(
-  title = actionLink("brand_home", "NeuroLLPSAI", title = "返回首页"),
+  title = actionLink("brand_home", tagList("NeuroLLPS", span(class = "brand-ending", "AI")), title = "返回首页"),
   id = "tabs",
   windowTitle = "NeuroLLPSAI · 神经母细胞瘤预后研究",
   lang = "zh-CN",
@@ -1356,7 +634,7 @@ ui <- navbarPage(
   ),
   footer = div(
     class = "site-footer",
-    "NeuroLLPSAI", span(class = "footer-divider", "·"), research_scope
+    paste("NeuroLLPSAI", app_version), span(class = "footer-divider", "·"), research_scope
   ),
 
   # ====================== 首页 ==============================
@@ -1367,31 +645,46 @@ ui <- navbarPage(
         class = "hero",
         div(
           class = "hero-intro",
-          h1("神经母细胞瘤预后评估"),
-          tags$p(class = "hero-sub", "结合诊断年龄、MYCN 扩增状态、INSS 分期和七个液–液相分离（LLPS）相关基因的表达，评估研究样本的风险分层与生存概率。"),
+          h1(span("神经母细胞瘤"), span("预后评估")),
+          tags$p(class = "hero-sub", "结合诊断年龄、MYCN 状态、INSS 分期和七个液–液相分离相关基因的表达，估计样本的风险分组和 1、3、5 年总生存率。"),
           div(
             class = "hero-actions",
-            actionLink("go_assess", "开始评估", class = "hero-btn"),
+            actionLink("go_assess", "评估样本", class = "hero-btn"),
             actionLink("go_report_demo", "查看评估报告", class = "hero-btn-secondary")
           )
         ),
         tags$section(
           class = "hero-evidence",
-          tags$h2("外部队列验证"),
-          div(class = "hero-stat", strong(sprintf("%.3f", external_fusion$C_index)), span("风险排序一致性（C-index）")),
-          tags$p(sprintf("Fusion RSF · E-MTAB-8248 · %d 例", external_uncertainty$n)),
-          tags$p(sprintf("95%% 置信区间 %s", external_cindex_ci)),
-          actionLink("home_validation", "查看模型对照与校准", class = "hero-evidence-link")
+          div(class = "figure-heading", tags$h2("外部队列验证"), span(class = "cohort-id", "E-MTAB-8248")),
+          div(class = "hero-stat", strong(sprintf("%.3f", external_fusion$C_index)), span("Fusion RSF · C-index")),
+          tags$p("衡量模型对样本风险的排序能力"),
+          tags$figure(
+            class = "ci-figure",
+            div(
+              class = "ci-scale", `aria-hidden` = "true",
+              style = sprintf("--lo:%.4f%%;--hi:%.4f%%;--point:%.4f%%;",
+                200 * (external_uncertainty$cindex_low - 0.5),
+                200 * (external_uncertainty$cindex_high - 0.5),
+                200 * (external_fusion$C_index - 0.5)),
+              span(class = "ci-range"), span(class = "ci-point")
+            ),
+            div(class = "ci-ticks", `aria-hidden` = "true", lapply(sprintf("%.2f", seq(0.5, 1, 0.1)), span)),
+            tags$figcaption(class = "ci-caption", sprintf("95%% 置信区间 %s", external_cindex_ci))
+          ),
+          div(class = "evidence-bottom",
+            tags$p(sprintf("%d 例完整病例 · %d 个死亡事件", external_uncertainty$n, external_uncertainty$events)),
+            actionLink("home_validation", "查看模型对照与校准", class = "hero-evidence-link")
+          )
         )
       ),
       tags$section(
         class = "home-report",
-        tags$h2(class = "section-title", "评估报告里有什么"),
+        tags$h2(class = "section-title", "如何读一份评估报告"),
         div(
           class = "home-features",
-          div(tags$h3("风险分层"), tags$p("显示样本在训练队列中的风险百分位，以及 1、3、5 年预测总生存率。")),
-          div(tags$h3("个体解释"), tags$p("逐项替换临床或基因输入，查看哪些特征对这个样本的模型评分影响较大。")),
-          div(tags$h3("结果核查"), tags$p("对照三个模型的风险分组，检查表达值的训练范围，以及轻微扰动是否改变分组。"))
+          div(tags$h3("看风险分组"), tags$p("把样本评分放回训练队列，查看它的风险百分位和预测总生存率。")),
+          div(tags$h3("看哪些特征影响评分"), tags$p("一次替换一项临床或基因输入，比较这个样本的评分变化。")),
+          div(tags$h3("核对分组是否稳定"), tags$p("比较三个模型的分组，再看小幅改变基因表达后，分组是否改变。"))
         )
       )
     )
@@ -1407,10 +700,10 @@ ui <- navbarPage(
           uiOutput("mobile_result_jump", class = "no-print"),
           div(
             class = "card",
-            tags$h2(class = "section-title", "多模态数据输入"),
+            tags$h2(class = "section-title", "样本资料"),
             div(
               class = "info-strip",
-              "选一个示例可直接查看结果。评估自己的样本时，请填写下方资料。"
+              "点选示例可直接查看结果。评估新样本时，填写临床资料和七基因表达后运行评估。"
             ),
             div(
               class = "mode-tabs",
@@ -1418,7 +711,7 @@ ui <- navbarPage(
               actionButton("demo_high", "高风险示例"),
               actionButton("demo_boundary", "临界示例")
             ),
-            tags$p(class = "small-note", "高、低风险示例取自训练集。临界示例为合成样本。"),
+            tags$p(class = "small-note", "高风险和低风险示例来自训练集。临界示例用合成数据展示模型分歧。"),
 
             div(class = "input-group-title", "临床资料"),
             div(
@@ -1432,14 +725,14 @@ ui <- navbarPage(
               ),
               radioButtons(
                 "mycn_status",
-                "MYCN状态",
+                "MYCN 扩增状态",
                 choices = c("未扩增" = "0", "扩增" = "1"),
                 selected = character(0),
                 inline = TRUE
               ),
               selectInput(
                 "inss_stage",
-                "INSS分期",
+                "INSS 分期",
                 choices = c("请选择 INSS 分期" = "", inss_levels),
                 selected = "",
                 selectize = FALSE
@@ -1469,10 +762,10 @@ ui <- navbarPage(
               ),
               tags$details(
                 class = "csv-help",
-                tags$summary(class = "advanced-summary", "CSV 格式、表达尺度与精度"),
-                tags$p(class = "small-note", "模板中每个基因占一行，保留 Gene 和 Expression 两列。临床资料分别在上方填写。"),
-                tags$p(class = "small-note", "训练使用 GSE49710 的已处理微阵列表达。请使用与训练数据可比的处理后表达值。服务器按原值计算，原始测序计数、TPM 和 qPCR Ct 需先另行建立并验证平台映射。"),
-                tags$p(class = "small-note", "示例 CSV 和导出报告均保留最多 17 位有效数字。复算时请保留原始精度，并使用对应的临床资料。"),
+                tags$summary(class = "advanced-summary", "CSV 填写说明与示例"),
+                tags$p(class = "small-note", "每个基因占一行。Gene 填基因名，Expression 填表达值。"),
+                tags$p(class = "small-note", "使用与 GSE49710 训练数据尺度一致的微阵列表达值。原始测序计数、TPM 和 qPCR Ct 需先通过经验证的平台转换。"),
+                tags$p(class = "small-note", "复算示例时，保留 CSV 的原始精度，并搭配下列临床资料。"),
                 tags$ul(
                   class = "small-note list-unstyled",
                   tags$li("低风险 · <18 月、未扩增、1 期"),
@@ -1489,7 +782,7 @@ ui <- navbarPage(
 
             tags$details(
               class = "advanced-panel",
-              tags$summary(class = "advanced-summary", "手动编辑七基因表达"),
+                tags$summary(class = "advanced-summary", "手动编辑七基因表达"),
               div(
                 id = "manual_inputs",
                 lapply(genes, function(g) numericInput(paste0("manual_", g), g, value = "", step = "any"))
@@ -1499,7 +792,7 @@ ui <- navbarPage(
 
           div(
             class = "card",
-            tags$h2(class = "section-title", "数据质控"),
+            tags$h2(class = "section-title", "核对输入"),
             uiOutput("qc_summary"),
             uiOutput("input_preview"),
             br(),
@@ -1544,7 +837,7 @@ ui <- navbarPage(
         id = "external_validation_summary",
         class = "validation-hero",
         tags$h2(class = "section-title", "外部队列验证"),
-        div(class = "validation-hero-text", sprintf("E-MTAB-8248，%d 例完整病例，%d 个死亡事件。", external_uncertainty$n, external_uncertainty$events)),
+        div(class = "validation-hero-text", sprintf("E-MTAB-8248 中有 %d 例资料完整，其中 %d 例在随访期间死亡。", external_uncertainty$n, external_uncertainty$events)),
         div(
           class = "validation-comparison",
           div("Fusion RSF C-index", strong(sprintf("%.3f", external_fusion$C_index))),
@@ -1552,10 +845,10 @@ ui <- navbarPage(
         ),
         div(
           class = "validation-hero-text",
-          tags$p(sprintf("两模型 C-index 的配对差值为 %+.3f，95%% 区间为 %+.3f 至 %+.3f，包含 0。",
+          tags$p(sprintf("Fusion RSF 与临床 Cox 的 C-index 相差 %+.3f。配对差值的 95%% 置信区间为 %+.3f 至 %+.3f，包含 0。该队列尚不能确认两者的排序能力有差异。",
                          external_uncertainty$paired_difference,
                          external_uncertainty$paired_low, external_uncertainty$paired_high)),
-          sprintf("Fusion RSF 的 1 / 3 / 5 年 AUC 为 %.3f / %.3f / %.3f。", external_fusion$AUC_1y, external_fusion$AUC_3y, external_fusion$AUC_5y)
+          sprintf("Fusion RSF 的 1、3、5 年 AUC 分别为 %.3f、%.3f 和 %.3f。", external_fusion$AUC_1y, external_fusion$AUC_3y, external_fusion$AUC_5y)
         ),
         div(
           class = "calibration-note",
@@ -1946,7 +1239,7 @@ server <- function(input, output, session) {
         distribution
       ),
       if (qc$coverage_status %in% c("yellow", "red")) {
-        div(class = "small-note", "可运行科研评估，结果和报告会保留分布范围提示。")
+        div(class = "small-note", "请核对标出的基因表达值和测量尺度。报告会列出位于训练分布边缘或范围外的基因。")
       }
     )
   })
@@ -1987,7 +1280,7 @@ server <- function(input, output, session) {
 
   output$no_prediction_hint <- renderUI({
     if (!is.null(prediction())) return(NULL)
-    div(class = "info-strip", "选择一个示例，或填写样本资料后点击“运行评估”。")
+    div(class = "info-strip", "运行评估后，这里会显示风险分组和预测总生存率。修改输入后需重新运行。")
   })
 
   output$prediction_area <- renderUI({
@@ -1996,23 +1289,23 @@ server <- function(input, output, session) {
     overall <- overall_text(x)
 
     coverage_card <- if (x$coverage_status == "green") {
-      reliability_card("数据覆盖", "green", "训练分布覆盖良好", "7基因均位于训练集1%–99%范围内。")
+      reliability_card("表达值范围", "green", "均在训练参考范围内", "七个基因的表达值均位于各自在训练集的第 1 至第 99 百分位之间。")
     } else if (x$coverage_status == "yellow") {
-      reliability_card("数据覆盖", "yellow", "接近训练分布边缘", paste0("边缘基因：", paste(x$outside_1_99, collapse = "、")))
+      reliability_card("表达值范围", "yellow", "接近训练分布边缘", paste0("边缘基因：", paste(x$outside_1_99, collapse = "、")))
     } else {
-      reliability_card("数据覆盖", "red", "存在训练范围外输入", paste0("超范围基因：", paste(x$outside_minmax, collapse = "、")))
+      reliability_card("表达值范围", "red", "超出训练范围", paste0("超范围基因：", paste(x$outside_minmax, collapse = "、")))
     }
 
     agreement_card <- if (x$agreement_n == 3) {
-      reliability_card("模型一致性", "green", "3/3方向一致", "三个模型的高低风险分组相同。")
+      reliability_card("模型一致性", "green", "3/3 分组一致", "Fusion RSF、临床 Cox 和七基因 Cox 给出同一分组。")
     } else {
-      reliability_card("模型一致性", "yellow", "2/3方向一致", "下方模型对照列出各模型的评分和风险分组。")
+      reliability_card("模型一致性", "yellow", "2/3 分组一致", overall$brief)
     }
 
     stability_card <- if (x$sensitivity$flip_count == 0) {
-      reliability_card("局部稳定性", "green", "轻微扰动下标签稳定", sprintf("14 次扰动均维持原分组，风险百分位最多变化 %.2f 个百分点。", x$sensitivity$max_change))
+      reliability_card("局部稳定性", "green", "14 次扰动均维持原分组", sprintf("风险百分位最多变化 %.2f 个百分点。", x$sensitivity$max_change))
     } else {
-      reliability_card("局部稳定性", "yellow", "存在局部敏感性", sprintf("14 次扰动中 %d 次改变风险分组，风险百分位最多变化 %.2f 个百分点。", x$sensitivity$flip_count, x$sensitivity$max_change))
+      reliability_card("局部稳定性", "yellow", sprintf("14 次扰动中 %d 次改变分组", x$sensitivity$flip_count), sprintf("风险百分位最多变化 %.2f 个百分点。", x$sensitivity$max_change))
     }
 
     tagList(
@@ -2049,9 +1342,9 @@ server <- function(input, output, session) {
                    xai_table_ui(tail(x$xai, -3))),
       div(class = "xai-note", xai_method_note),
 
-      tags$h3(class = "result-section-title", "结果可靠性"),
+      tags$h3(class = "result-section-title", "分组核查"),
       div(class = "reliability-grid", coverage_card, agreement_card, stability_card),
-      div(class = "xai-note", "局部稳定性逐个改变七个基因的表达值。每个基因上调、下调各一次，幅度为该基因训练集四分位距的 5%。"),
+      div(class = "xai-note", "每次只调整一个基因，幅度为该基因训练集四分位距的 5%。七个基因分别上调、下调，共 14 次。"),
       tags$details(
         class = "csv-help",
         tags$summary(class = "advanced-summary", "对照三个模型的评分与分组"),
@@ -2075,7 +1368,7 @@ server <- function(input, output, session) {
       surv_curve,
       type = "s",
       lwd = 3,
-      col = "#1e638f",
+      col = "#713a53",
       xlab = "随访时间（年）",
       ylab = "预测生存概率",
       ylim = c(0, 1),
@@ -2084,8 +1377,8 @@ server <- function(input, output, session) {
       bty = "l",
       las = 1
     )
-    abline(v = c(1, 3, 5), lty = 3, col = "#9ba7b2")
-    points(c(1, 3, 5), c(x$surv_1y, x$surv_3y, x$surv_5y), pch = 19, cex = 1.15, col = "#102f4f")
+    abline(v = c(1, 3, 5), lty = 3, col = "#a9a79d")
+    points(c(1, 3, 5), c(x$surv_1y, x$surv_3y, x$surv_5y), pch = 19, cex = 1.15, col = "#272621")
   }, alt = function() {
     x <- req(prediction())
     sprintf("模型预测的总生存曲线。1、3、5 年预测生存率分别为 %.1f%%、%.1f%%、%.1f%%。",
@@ -2114,7 +1407,7 @@ server <- function(input, output, session) {
     section <- function(title, ...) {
       tags$section(class = "report-section", tags$h2(class = "report-section-title", title), ...)
     }
-    timepoints <- c("1年" = x$surv_1y, "3年" = x$surv_3y, "5年" = x$surv_5y)
+    timepoints <- c("1 年" = x$surv_1y, "3 年" = x$surv_3y, "5 年" = x$surv_5y)
 
     tags$article(
       class = "report-shell",
@@ -2137,7 +1430,8 @@ server <- function(input, output, session) {
         "风险分层 · Fusion RSF",
         div(class = "result-main", overall$level),
         div(class = "result-sub", overall$brief),
-        risk_gauge(x$fusion_pct)
+        risk_gauge(x$fusion_pct),
+        div(class = "small-note", "风险分组以训练集评分中位数为界，高于中位数的样本归入较高风险组。")
       ),
       section(
         "预测总生存率",
@@ -2171,12 +1465,12 @@ server <- function(input, output, session) {
         div(class = "small-note", xai_method_note)
       ),
       section(
-        "结果可靠性",
+        "分组核查",
         tags$ul(
           tags$li(paste0("数据覆盖：", coverage_text)),
-          tags$li(paste0("模型一致性：", x$agreement_n, "/3方向一致")),
+          tags$li(paste0("模型一致性：", x$agreement_n, "/3 分组一致")),
           tags$li(sprintf(
-            "局部稳定性：最大风险百分位变化 %.2f 个百分点。标签翻转 %d/%d。",
+            "局部稳定性：风险百分位最多变化 %.2f 个百分点，%d/%d 次扰动改变分组。",
             x$sensitivity$max_change, x$sensitivity$flip_count, x$sensitivity$perturbation_count
           ))
         ),
@@ -2201,7 +1495,7 @@ server <- function(input, output, session) {
       return(div(
         class = "card",
         div(class = "section-title", "尚未生成评估报告"),
-        div(class = "section-sub", "运行一次评估后，即可在此查看和导出报告。"),
+        div(class = "section-sub", "在「智能评估」中选择示例或评估自己的样本，即可在这里查看、打印或下载报告。"),
         actionLink("back_assess", "前往智能评估")
       ))
     }
