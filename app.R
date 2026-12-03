@@ -39,7 +39,7 @@ xai_ref <- readRDS(asset_files[["xai_reference"]])
 final_cox_asset <- readRDS(asset_files[["final_cox"]])
 reliability_rules <- readRDS(asset_files[["reliability_rules"]])
 model_registry <- readRDS(asset_files[["model_registry"]])
-app_version <- "V4.6.3"
+app_version <- "V4.6.4"
 model_version <- paste("Fusion RSF", model_registry$version_date)
 
 genes <- as.character(xai_ref$genes)
@@ -166,14 +166,14 @@ crossplatform_evidence <- list(
 
 external_cindex_ci <- sprintf("%.3f–%.3f", external_uncertainty$cindex_low, external_uncertainty$cindex_high)
 external_calibration_note <- sprintf(
-  "模型在外部队列中倾向于高估死亡风险。1 年内仅观察到 %d 例死亡，1 年生存率的校准证据有限。",
+  "在 E-MTAB-8248 队列中，模型倾向于高估死亡风险。该队列 1 年内仅有 %d 例死亡，1 年生存率的校准证据有限。",
   external_uncertainty$events_1y
 )
 
 research_scope <- "用于神经母细胞瘤预后研究，不作为个体诊疗依据。"
 xai_method_note <- paste0(
   "每次只改一项输入，分别代入 80 个训练参考样本的取值，再将平均评分换算为训练百分位。",
-  "表中正值表示当前样本的评分位置更高，负值表示更低。"
+  "表中列出原样本与替换后的百分位之差，正值表示原样本的评分位置更高。"
 )
 
 reliability_percent <- function(n, total) sprintf("%.2f%%", 100 * n / total)
@@ -210,9 +210,9 @@ if (!is.null(fusion_model$importance)) {
 }
 
 feature_display <- c(
-  age_18m = "诊断年龄≥18月",
-  mycn_status = "MYCN扩增",
-  inss_stage = "INSS分期",
+  age_18m = "诊断年龄",
+  mycn_status = "MYCN 扩增状态",
+  inss_stage = "INSS 分期",
   ABLIM3 = "ABLIM3",
   NRCAM = "NRCAM",
   MAP1LC3A = "MAP1LC3A",
@@ -245,11 +245,12 @@ percentile_of <- function(x, reference) {
 
 human_feature_value <- function(feature, value) {
   if (feature == "age_18m") {
-    return(ifelse(as.integer(value) == 1, "≥18月", "<18月"))
+    return(ifelse(as.integer(value) == 1, "≥18 个月", "<18 个月"))
   }
   if (feature == "mycn_status") {
     return(ifelse(as.integer(value) == 1, "扩增", "未扩增"))
   }
+  if (feature %in% genes) return(sprintf("%.6g", as.numeric(value)))
   as.character(value)
 }
 
@@ -646,7 +647,7 @@ ui <- navbarPage(
         div(
           class = "hero-intro",
           h1(span("神经母细胞瘤"), span("预后评估")),
-          tags$p(class = "hero-sub", "结合诊断年龄、MYCN 状态、INSS 分期和七个液–液相分离相关基因的表达，估计样本的风险分组和 1、3、5 年总生存率。"),
+          tags$p(class = "hero-sub", "根据诊断年龄、MYCN 扩增状态、INSS 分期和七个液–液相分离相关基因的表达，评估样本的风险分组，估计 1、3、5 年总生存率。"),
           div(
             class = "hero-actions",
             actionLink("go_assess", "评估样本", class = "hero-btn"),
@@ -679,20 +680,20 @@ ui <- navbarPage(
       ),
       tags$section(
         class = "home-report",
-        tags$h2(class = "section-title", "如何读一份评估报告"),
+        tags$h2(class = "section-title", "评估报告怎么看"),
         div(
           class = "home-features",
-          div(tags$h3("看风险分组"), tags$p("把样本评分放回训练队列，查看它的风险百分位和预测总生存率。")),
-          div(tags$h3("看哪些特征影响评分"), tags$p("一次替换一项临床或基因输入，比较这个样本的评分变化。")),
-          div(tags$h3("核对分组是否稳定"), tags$p("比较三个模型的分组，再看小幅改变基因表达后，分组是否改变。"))
+          div(tags$h3("风险分组"), tags$p("样本评分高于训练集中位数时归入较高风险组。报告同时给出预测总生存率。")),
+          div(tags$h3("特征与评分"), tags$p("每次替换一项临床或基因输入，观察样本评分在训练集中的位置变化。")),
+          div(tags$h3("分组稳定性"), tags$p("查看三个模型是否给出相同分组，以及小幅调整基因表达后分组是否改变。"))
         )
       )
     )
   ),
 
-  # ====================== 智能评估 ==========================
+  # ====================== 样本评估 ==========================
   tabPanel(
-    "智能评估",
+    "样本评估", value = "智能评估",
     fluidPage(
       fluidRow(
         column(
@@ -703,7 +704,7 @@ ui <- navbarPage(
             tags$h2(class = "section-title", "样本资料"),
             div(
               class = "info-strip",
-              "点选示例可直接查看结果。评估新样本时，填写临床资料和七基因表达后运行评估。"
+              "选择示例可直接查看结果。使用自己的样本时，请填写匿名编号、临床资料和七个基因的表达值。"
             ),
             div(
               class = "mode-tabs",
@@ -719,7 +720,7 @@ ui <- navbarPage(
               radioButtons(
                 "age_group",
                 "诊断年龄分层",
-                choices = c("<18月" = "0", "≥18月" = "1"),
+                choices = c("<18 个月" = "0", "≥18 个月" = "1"),
                 selected = character(0),
                 inline = TRUE
               ),
@@ -907,7 +908,7 @@ ui <- navbarPage(
             tags$h3(class = "section-title", "区间估计与预测误差"),
             div(class = "pair-row", div(class = "pair-time", "C-index"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.3f", external_fusion$C_index))), div(class = "pair-chip", "95%CI", strong(external_cindex_ci)))),
             div(class = "pair-row", div(class = "pair-time", "1–5年IBS"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.4f", external_prediction_error$ibs_1to5y))), div(class = "pair-chip", "Clinical Cox", strong(sprintf("%.4f", external_prediction_error$clinical_ibs))))),
-            div(class = "small-note", "对同一批外部病例的固定预测配对重采样 1,000 次，取第 2.5 和 97.5 百分位数。IBS 沿用原验证记录，数值越低，预测误差越小。")
+            div(class = "small-note", "按病例从同一外部队列配对重采样 1,000 次，取 C-index 的第 2.5 和第 97.5 百分位数。IBS 衡量 1 至 5 年的综合预测误差，数值越低越好。")
           )
         ),
         column(
@@ -951,11 +952,11 @@ ui <- navbarPage(
             class = "card",
             tags$h3(class = "section-title", "可靠性指标 · 内部 / 外部"),
             div(class = "reliability-grid",
-                reliability_comparison("模型一致性", "3/3方向一致",
+                reliability_comparison("模型一致性", "三个模型分组相同",
                                        internal_reliability$model_agreement_3of3, external_reliability_summary$agreement_3of3),
-                reliability_comparison("训练分布覆盖", "覆盖良好",
+                reliability_comparison("训练分布覆盖", "七个表达值均在各基因训练集第 1 至第 99 百分位内",
                                        internal_reliability$coverage_good, external_reliability_summary$coverage_good),
-                reliability_comparison("局部稳定性", "14次轻微扰动无标签翻转",
+                reliability_comparison("局部稳定性", "小幅调整表达值 14 次后分组均未改变",
                                        internal_reliability$local_label_stable, external_reliability_summary$stable))
           )
         )
@@ -967,6 +968,7 @@ ui <- navbarPage(
           div(
             class = "card",
             tags$h3(class = "section-title", "七基因 qPCR 表达方向"),
+            tags$p(class = "small-note", "SHEP 细胞中，比较 24 小时与 0 小时的相对表达。"),
             uiOutput("qpcr_ui")
           )
         ),
@@ -1079,8 +1081,7 @@ server <- function(input, output, session) {
     if (is.null(result)) return(NULL)
 
     result$sample_id <- case$sample_id
-    result$source <- case$source
-    result$generated_at <- Sys.time()
+    result$source <- if (startsWith(case$source, "CSV：")) "上传 CSV" else case$source
     result$model_version <- model_version
     result$app_version <- app_version
     result$preview_only <- preview_only
@@ -1103,7 +1104,9 @@ server <- function(input, output, session) {
       case$values[gene] <- suppressWarnings(as.numeric(value))
       case$source <- "手动输入"
       case$file_error <- NULL
-      case["upload"] <- list(NULL)
+      if (!is.null(case$upload)) {
+        case$upload$edited_genes <- union(case$upload$edited_genes, gene)
+      }
     } else {
       return(invisible(NULL))
     }
@@ -1112,6 +1115,10 @@ server <- function(input, output, session) {
 
   run_current_case <- function() {
     case <- draft()
+    if (!is.null(case$upload)) {
+      showNotification("CSV 仍在读取，请稍后运行评估。", type = "message")
+      return(invisible(NULL))
+    }
     qc <- build_qc(case$values, case$clinical)
     if (!is.null(case$file_error) || !qc$finite_ok || !qc$clinical_ok || !nzchar(case$sample_id)) {
       showNotification("请补全样本编号、临床变量和7基因数值后再运行评估。", type = "error")
@@ -1123,9 +1130,21 @@ server <- function(input, output, session) {
   observeEvent(input$case_action, {
     action <- input$case_action
     if (identical(action$type, "upload") && is.character(action$name) && length(action$name) == 1) {
+      previous <- draft()
       case <- empty_case
+      if (is.null(previous$values) && is.null(previous$upload) && is.null(previous$file_error)) {
+        case$clinical <- previous$clinical
+        case$sample_id <- previous$sample_id
+      }
       case$source <- paste0("CSV：", action$name)
-      case$upload <- list(name = action$name, size = action$size, revision = action$revision)
+      max_bytes <- getOption("shiny.maxRequestSize", 5 * 1024^2)
+      if (isTRUE(action$count > 1)) {
+        case$file_error <- "一次只能上传一个样本的 CSV 文件。"
+      } else if (isTRUE(action$size > max_bytes)) {
+        case$file_error <- sprintf("文件超过上传上限（%g MB）。", max_bytes / 1024^2)
+      } else {
+        case$upload <- list(name = action$name, size = action$size, revision = action$revision)
+      }
       replace_draft(case)
       sync_controls(case, revision = action$revision)
     } else if (identical(action$type, "edit") && is.character(action$field) && length(action$field) == 1 &&
@@ -1201,7 +1220,10 @@ server <- function(input, output, session) {
           case$file_error <- paste(messages, collapse = "，")
         } else {
           values <- suppressWarnings(as.numeric(parsed[[expr_col]][match(genes, symbols)]))
-          case$values <- setNames(values, genes)
+          values <- setNames(values, genes)
+          edited <- upload$edited_genes
+          if (length(edited)) values[edited] <- case$values[edited]
+          case$values <- values
         }
       }
     }
@@ -1225,12 +1247,12 @@ server <- function(input, output, session) {
     )
 
     tagList(
-      div(class = "small-note", paste0("当前数据源：", case$source)),
+      div(class = "small-note", paste0("表达数据来源：", case$source)),
       div(
         class = "qc-grid",
         status_badge(qc$clinical_ok, "三项临床变量已确认", "待填写临床资料", pending = TRUE),
         status_badge(nzchar(case$sample_id), "样本编号已填写", "待填写匿名编号", pending = TRUE),
-        if (is.null(case$values)) {
+        if (!is.null(case$upload) || is.null(case$values)) {
           text <- if (is.null(case$upload)) "等待7基因表达" else "正在读取CSV"
           status_badge(FALSE, "", text, pending = TRUE)
         } else {
@@ -1315,7 +1337,7 @@ server <- function(input, output, session) {
         tags$h3(class = "result-main", overall$level),
         div(class = "result-sub", overall$brief),
         risk_gauge(x$fusion_pct),
-        div(class = "small-note", sprintf("模型评分 %.3f，按训练集评分中位数分组。", x$fusion_score))
+        div(class = "small-note", sprintf("模型评分 %.3f。评分高于训练集中位数时归入较高风险组。", x$fusion_score))
       ),
 
       tags$h3(class = "result-section-title", "预测总生存率"),
@@ -1396,7 +1418,6 @@ server <- function(input, output, session) {
 
   report_content <- function(x) {
     overall <- overall_text(x)
-    time_text <- format(x$generated_at, "%Y-%m-%d %H:%M:%S UTC%z", tz = "Asia/Hong_Kong")
     coverage_text <- switch(
       x$coverage_status,
       green = "训练分布覆盖良好",
@@ -1420,10 +1441,9 @@ server <- function(input, output, session) {
         div(
           class = "report-meta",
           div(paste0("样本编号：", x$sample_id)),
-          div(paste0("数据来源：", x$source)),
+          div(paste0("表达数据来源：", x$source)),
           div(paste0("模型版本：", x$model_version)),
-          div(paste0("应用版本：", x$app_version)),
-          div(paste0("生成时间：", time_text))
+          div(paste0("应用版本：", x$app_version))
         )
       ),
       section(
@@ -1449,14 +1469,23 @@ server <- function(input, output, session) {
           span(class = "multimodal-chip", paste0("MYCN：", human_feature_value("mycn_status", x$clinical$mycn_status))),
           span(class = "multimodal-chip", paste0("INSS：", x$clinical$inss_stage))
         ),
-        tags$table(
-          class = "data-table",
-          tags$thead(tags$tr(tags$th("Gene"), tags$th("Expression"))),
-          tags$tbody(lapply(genes, function(g) {
-            tags$tr(tags$td(g), tags$td(sprintf("%.17g", x$values[[g]])))
-          }))
-        ),
-        div(class = "small-note", "表达值保留最多 17 位有效数字，便于按原始精度复算。")
+        div(
+          class = "report-expression",
+          tags$input(type = "checkbox", id = "report-full-precision", class = "no-print",
+                     `aria-controls` = "report-expression-table"),
+          tags$label(`for` = "report-full-precision", class = "no-print", "显示完整精度"),
+          tags$table(
+            id = "report-expression-table", class = "data-table",
+            tags$thead(tags$tr(tags$th(scope = "col", "基因"), tags$th(scope = "col", "表达值"))),
+            tags$tbody(lapply(genes, function(g) {
+              value <- x$values[[g]]
+              tags$tr(tags$td(g), tags$td(
+                span(class = "value-rounded", sprintf("%.6g", value)),
+                span(class = "value-full", sprintf("%.17g", value))
+              ))
+            }))
+          )
+        )
       ),
       section("三个模型的评分与分组", comparison_cards(x)),
       section(
@@ -1494,9 +1523,9 @@ server <- function(input, output, session) {
     if (is.null(x)) {
       return(div(
         class = "card",
-        div(class = "section-title", "尚未生成评估报告"),
-        div(class = "section-sub", "在「智能评估」中选择示例或评估自己的样本，即可在这里查看、打印或下载报告。"),
-        actionLink("back_assess", "前往智能评估")
+        div(class = "section-title", "暂无评估报告"),
+        div(class = "section-sub", "选择一个示例，或填入自己的样本资料并运行评估。"),
+        actionLink("back_assess", "前往样本评估")
       ))
     }
 

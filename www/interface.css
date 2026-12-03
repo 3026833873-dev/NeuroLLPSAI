@@ -733,6 +733,10 @@ input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
 .report-header { border-bottom: 1px solid var(--ink); }
 .report-section-title { font-family: var(--ui-font); font-size:var(--type-section); }
 .data-table :is(th,td), .pair-chip strong, .validation-comparison strong, .report-meta { font-variant-numeric: tabular-nums; }
+.report-expression > label { margin: 0 0 .55rem .25rem; cursor: pointer; font-weight: 400; }
+.report-expression .value-full,
+.report-expression > input:checked ~ table .value-rounded { display: none; }
+.report-expression > input:checked ~ table .value-full { display: inline; }
 .site-footer { background: transparent; border: 0; border-top: 1px solid var(--rule); border-radius: 0;
   max-width: 1156px; width: calc(100% - 64px); margin: 26px auto 0; padding: 17px 0 28px; text-align: left; }
 @media(max-width:767px) {
@@ -759,6 +763,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
   body, .report-shell { color: #111; background: #fff; }
   .report-shell { max-width: none; padding: 0; border: 0; margin: 0; }
   .report-section-title { font-size: 16pt; }
+  .report-shell .model-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; break-inside: avoid; }
+  .report-shell .model-card { padding: 9px; }
 }
 
 

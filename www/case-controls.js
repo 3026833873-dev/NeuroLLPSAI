@@ -27,11 +27,15 @@
       send({ type: "edit", field: target.id, value: target.value });
     }
   });
+  // Shiny dispatches a jQuery change after a drop and a native change from the picker.
+  $(document).on("change", "#csv_file", ({ target }) => {
+    const files = target.files;
+    if (files?.length) {
+      send({ type: "upload", name: files[0].name, size: files[0].size, count: files.length });
+    }
+  });
   document.addEventListener("change", ({ target, isTrusted }) => {
-    if (target.id === "csv_file" && target.files?.length === 1) {
-      const file = target.files[0];
-      send({ type: "upload", name: file.name, size: file.size });
-    } else if (isTrusted && (target.id === "inss_stage" || clinicalRadios.has(target.name))) {
+    if (isTrusted && (target.id === "inss_stage" || clinicalRadios.has(target.name))) {
       send({ type: "edit", field: target.name || target.id, value: target.value });
     }
   }, true);
