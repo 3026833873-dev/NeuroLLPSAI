@@ -528,7 +528,7 @@ risk_gauge <- function(percentile) {
     div(
       class = "risk-label-row",
       span("较低风险位置"),
-      strong(paste0("训练集第 ", round(p), " 百分位")),
+      strong(sprintf("训练集第 %.2f 百分位", p)),
       span("较高风险位置")
     )
   )

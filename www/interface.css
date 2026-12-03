@@ -762,7 +762,10 @@ input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
 @media print {
   body, .report-shell { color: #111; background: #fff; }
   .report-shell { max-width: none; padding: 0; border: 0; margin: 0; }
-  .report-section-title { font-size: 16pt; }
+  .report-section { padding: 9px 0; }
+  .report-section-title { margin: 0 0 6px; font-size: 16pt; }
+  .report-shell .data-table th, .report-shell .data-table td { padding: 5px 8px; }
+  .report-section:last-of-type { break-after: avoid-page; }
   .report-shell .model-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; break-inside: avoid; }
   .report-shell .model-card { padding: 9px; }
 }
