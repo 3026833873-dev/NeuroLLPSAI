@@ -675,7 +675,6 @@ body:has(.tab-pane.active #report_ui .report-shell) .site-footer{display:none;}
 .validation-details-body{
   margin-top:14px;
 }
-.calibration-note{margin-top:10px;padding:12px 14px;border-radius:11px;background:#fff7e8;border:1px solid #efdcae;font-size:var(--type-note);line-height:1.65;color:#725820;}
 /* 结果重算时保持文本和图形的透明度，避免闪烁。 */
 #prediction_area.recalculating,
 #no_prediction_hint.recalculating,
@@ -727,7 +726,6 @@ input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
 .validation-comparison strong { font: 600 var(--type-metric)/1.2 var(--ui-font); color: var(--ink); }
 .validation-comparison > div:first-child strong { color: var(--accent); }
 .validation-step-core { border-color: var(--accent); box-shadow: none; }
-.calibration-note { border-radius: 3px; border: 0; border-left: 3px solid #bc9247; }
 .report-shell { max-width: 960px; margin: 0 auto 24px; border-top: 3px solid var(--ink); }
 .report-actions { max-width: 960px; margin-inline: auto; }
 .report-header { border-bottom: 1px solid var(--ink); }

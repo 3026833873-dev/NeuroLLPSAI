@@ -128,8 +128,7 @@ external_uncertainty <- list(
   paired_low = -0.0236664075776606,
   paired_high = 0.0701690245322448,
   n = 222L,
-  events = 42L,
-  events_1y = 3L
+  events = 42L
 )
 
 external_reliability_summary <- list(
@@ -165,11 +164,6 @@ crossplatform_evidence <- list(
 )
 
 external_cindex_ci <- sprintf("%.3f–%.3f", external_uncertainty$cindex_low, external_uncertainty$cindex_high)
-external_calibration_note <- sprintf(
-  "在 E-MTAB-8248 队列中，模型倾向于高估死亡风险。该队列 1 年内仅有 %d 例死亡，1 年生存率的校准证据有限。",
-  external_uncertainty$events_1y
-)
-
 research_scope <- "用于神经母细胞瘤预后研究，不作为个体诊疗依据。"
 xai_method_note <- paste0(
   "每次只改一项输入，分别代入 80 个训练参考样本的取值，再将平均评分换算为训练百分位。",
@@ -846,14 +840,10 @@ ui <- navbarPage(
         ),
         div(
           class = "validation-hero-text",
-          tags$p(sprintf("Fusion RSF 与临床 Cox 的 C-index 相差 %+.3f。配对差值的 95%% 置信区间为 %+.3f 至 %+.3f，包含 0。该队列尚不能确认两者的排序能力有差异。",
+          tags$p(sprintf("Fusion RSF 与临床 Cox 的 C-index 配对差值为 %+.3f（95%% 置信区间 %+.3f 至 %+.3f，包含 0）。",
                          external_uncertainty$paired_difference,
                          external_uncertainty$paired_low, external_uncertainty$paired_high)),
           sprintf("Fusion RSF 的 1、3、5 年 AUC 分别为 %.3f、%.3f 和 %.3f。", external_fusion$AUC_1y, external_fusion$AUC_3y, external_fusion$AUC_5y)
-        ),
-        div(
-          class = "calibration-note",
-          external_calibration_note
         )
       ),
 
@@ -908,7 +898,8 @@ ui <- navbarPage(
             tags$h3(class = "section-title", "区间估计与预测误差"),
             div(class = "pair-row", div(class = "pair-time", "C-index"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.3f", external_fusion$C_index))), div(class = "pair-chip", "95%CI", strong(external_cindex_ci)))),
             div(class = "pair-row", div(class = "pair-time", "1–5年IBS"), div(class = "pair-values", div(class = "pair-chip", "Fusion RSF", strong(sprintf("%.4f", external_prediction_error$ibs_1to5y))), div(class = "pair-chip", "Clinical Cox", strong(sprintf("%.4f", external_prediction_error$clinical_ibs))))),
-            div(class = "small-note", "按病例从同一外部队列配对重采样 1,000 次，取 C-index 的第 2.5 和第 97.5 百分位数。IBS 衡量 1 至 5 年的综合预测误差，数值越低越好。")
+            div(class = "small-note", "按病例从同一外部队列配对重采样 1,000 次，取 C-index 的第 2.5 和第 97.5 百分位数。IBS 衡量 1 至 5 年的综合预测误差，数值越低越好。"),
+            tags$p(class = "small-note", strong("外部校准　"), "Fusion RSF 的 1、3、5 年平均预测死亡风险均高于该队列的 Kaplan–Meier 估计。以 3 年为例，模型均值为 19.48%，随访估计为 14.31%。")
           )
         ),
         column(
@@ -1348,14 +1339,9 @@ server <- function(input, output, session) {
         div(class = "surv-mini", div(class = "surv-year", "5 年"), div(class = "surv-value", sprintf("%.1f%%", 100 * x$surv_5y)))
       ),
 
-      div(
-        class = "calibration-note",
-        external_calibration_note,
-        " ",
-        actionLink("go_validation", "查看外部验证")
-      ),
-
-      div(class = "result-actions", actionLink("go_report", "查看本次评估报告", class = "btn btn-primary")),
+      div(class = "result-actions",
+          actionLink("go_report", "查看本次评估报告", class = "btn btn-primary"),
+          actionLink("go_validation", "查看外部验证")),
       plotOutput("assessment_survival_plot", height = "260px"),
 
       tags$h3(class = "result-section-title", "个体特征解释"),
@@ -1458,8 +1444,7 @@ server <- function(input, output, session) {
         div(class = "survival-summary", lapply(names(timepoints), function(label) {
           div(class = "surv-mini", div(class = "surv-year", label),
               div(class = "surv-value", sprintf("%.1f%%", 100 * timepoints[[label]])))
-        })),
-        div(class = "small-note", external_calibration_note)
+        }))
       ),
       section(
         "样本输入",
